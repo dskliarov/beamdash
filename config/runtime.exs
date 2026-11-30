@@ -43,3 +43,14 @@ jev_env =
   |> Enum.reject(fn {_key, value} -> is_nil(value) end)
 
 if jev_env != [], do: config(:beamdash, Beamdash.Jev, jev_env)
+
+# Lets parallel UI runs in separate worktrees keep their own event store, settings and plugins.
+if store_file = System.get_env("BEAMDASH_STORE_FILE"),
+  do: config(:beamdash, :store_file, store_file)
+
+if config_dir = System.get_env("BEAMDASH_CONFIG_DIR") do
+  config :beamdash,
+    settings_file: Path.join(config_dir, "settings.json"),
+    last_connection_file: Path.join(config_dir, "last_connection.json"),
+    plugins_dir: Path.join(config_dir, "plugins")
+end

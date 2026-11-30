@@ -21,6 +21,12 @@ erl_crash.dump
 # Optional tooling for rebuilding the vendored CodeMirror editor
 /assets/codemirror/node_modules/
 
+# Playwright UI checks and the harness's per-ticket notes
+/e2e/node_modules/
+/e2e/test-results/
+/e2e/playwright-report/
+/.harness/
+
 # macOS Finder metadata and Python bytecode
 .DS_Store
 __pycache__/
