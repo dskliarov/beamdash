@@ -57,11 +57,6 @@ const ColumnResize = {
   },
 };
 
-// Keeps a size the user dragged onto an element with CSS resize. The size is
-// kept in CSS variables on <html> (data-size-var is the variable prefix, e.g.
-// "--pace-keeper-modal" gives --pace-keeper-modal-w and -h), which LiveView
-// never rewrites, and in localStorage across reloads. The element's CSS reads
-// those variables, so a server update that drops the inline size keeps it.
 const PersistExplorer = {
   mounted() {
     this.key = "beamdash:" + this.el.dataset.persistKey;
@@ -70,12 +65,19 @@ const PersistExplorer = {
       saved = JSON.parse(localStorage.getItem(this.key));
     } catch (_e) {}
     if (saved) this.pushEvent("restore_settings", saved);
-    this.handleEvent("save_settings", (settings) =>
-      localStorage.setItem(this.key, JSON.stringify(settings))
-    );
+    this.handleEvent("save_settings", (settings) => {
+      try {
+        localStorage.setItem(this.key, JSON.stringify(settings));
+      } catch (_e) {}
+    });
   },
 };
 
+// Keeps a size the user dragged onto an element with CSS resize. The size is
+// kept in CSS variables on <html> (data-size-var is the variable prefix, e.g.
+// "--pace-keeper-modal" gives --pace-keeper-modal-w and -h), which LiveView
+// never rewrites, and in localStorage across reloads. The element's CSS reads
+// those variables, so a server update that drops the inline size keeps it.
 const PersistSize = {
   mounted() {
     this.prefix = this.el.dataset.sizeVar;
