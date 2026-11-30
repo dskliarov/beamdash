@@ -62,6 +62,20 @@ const ColumnResize = {
 // "--pace-keeper-modal" gives --pace-keeper-modal-w and -h), which LiveView
 // never rewrites, and in localStorage across reloads. The element's CSS reads
 // those variables, so a server update that drops the inline size keeps it.
+const PersistExplorer = {
+  mounted() {
+    this.key = "beamdash:" + this.el.dataset.persistKey;
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(this.key));
+    } catch (_e) {}
+    if (saved) this.pushEvent("restore_settings", saved);
+    this.handleEvent("save_settings", (settings) =>
+      localStorage.setItem(this.key, JSON.stringify(settings))
+    );
+  },
+};
+
 const PersistSize = {
   mounted() {
     this.prefix = this.el.dataset.sizeVar;
@@ -490,7 +504,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {
   params: { _csrf_token: csrfToken },
   dom: { onPatchStart: target => MemoryScroll.onPatchStart(target), onPatchEnd: () => MemoryScroll.onPatchEnd() },
-  hooks: { ColumnResize, LogsScroll: globalThis.BeamLogsScroll, KinoChart: globalThis.BeamKinoChart, Resizer, PersistSize, DockSpacer, NavOverflow, NamespaceCombobox, LogExport, Highlight, SourceEditor: globalThis.BeamSourceEditor, ConsoleCompletion: globalThis.BeamConsoleCompletion, ReplConsole: globalThis.BeamReplConsole, NotebookFiles: globalThis.BeamNotebookFiles, CodeMirrorEditor: globalThis.BeamModuleEditor },
+  hooks: { ColumnResize, LogsScroll: globalThis.BeamLogsScroll, KinoChart: globalThis.BeamKinoChart, Resizer, PersistSize, PersistExplorer, DockSpacer, NavOverflow, NamespaceCombobox, LogExport, Highlight, SourceEditor: globalThis.BeamSourceEditor, ConsoleCompletion: globalThis.BeamConsoleCompletion, ReplConsole: globalThis.BeamReplConsole, NotebookFiles: globalThis.BeamNotebookFiles, CodeMirrorEditor: globalThis.BeamModuleEditor },
 });
 liveSocket.connect();
 window.liveSocket = liveSocket;
