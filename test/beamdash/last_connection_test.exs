@@ -31,6 +31,13 @@ defmodule Beamdash.LastConnectionTest do
     }
   end
 
+  defp two_entries do
+    :ok = LastConnection.put(node_entry("api@web-1"))
+    :ok = LastConnection.put(node_entry("api@web-2"))
+    [%{"id" => second}, %{"id" => first}] = LastConnection.list()
+    {first, second}
+  end
+
   describe "app" do
     test "a node entry's app is the node name prefix before @" do
       :ok = LastConnection.put(node_entry("api@web-1"))
@@ -86,6 +93,66 @@ defmodule Beamdash.LastConnectionTest do
 
       :ok = LastConnection.put(node_entry("api@web-26"))
       assert length(LastConnection.list()) == 10
+    end
+  end
+
+  describe "selected" do
+    test "the checked entries are restored after a reload" do
+      {first, _second} = two_entries()
+
+      :ok = LastConnection.put_selected([first])
+      :ok = LastConnection.reload()
+
+      assert LastConnection.selected() == [first]
+    end
+
+    test "ids of entries that are not saved are dropped" do
+      {first, _second} = two_entries()
+      :ok = LastConnection.put_selected([first, "gone"])
+
+      assert LastConnection.selected() == [first]
+    end
+
+    test "a file with checked ids that are not saved restores only the saved ones" do
+      {first, _second} = two_entries()
+      path = LastConnection.path()
+
+      File.write!(
+        path,
+        Jason.encode!(%{"connections" => LastConnection.list(), "selected" => [first, "gone"]})
+      )
+
+      :ok = LastConnection.reload()
+
+      assert LastConnection.selected() == [first]
+    end
+
+    test "deleting an entry unchecks it" do
+      {first, second} = two_entries()
+      :ok = LastConnection.put_selected([first, second])
+
+      :ok = LastConnection.delete(first)
+
+      assert LastConnection.selected() == [second]
+    end
+
+    test "saving the same connection again keeps it checked" do
+      {first, _second} = two_entries()
+      :ok = LastConnection.put_selected([first])
+
+      :ok = LastConnection.put(node_entry("api@web-1"))
+
+      assert LastConnection.selected() == [first]
+      assert [%{"id" => ^first} | _] = LastConnection.list()
+    end
+
+    test "forgetting clears the checked entries" do
+      {first, _second} = two_entries()
+      :ok = LastConnection.put_selected([first])
+
+      :ok = LastConnection.forget()
+
+      assert LastConnection.selected() == []
     end
   end
 end

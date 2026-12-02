@@ -20,28 +20,27 @@ defmodule Beamdash.LastConnection do
 
   Ten entries are kept while multiple connections are off, thirty when on.
   Shrinking the list happens on the next save, not on read.
+
+  The checked entries are kept as `selected`, a list of their ids, in the
+  same file. Ids of entries no longer in the list are dropped.
   """
 
   alias Beamdash.Connections
 
-  @cache {__MODULE__, :saved}
+  @cache {__MODULE__, :state}
   @max_single 10
   @max_multiple 30
   @fields ~w(kind node cookie app kubeconfig namespace pod container binary)
   @identity_fields ~w(kind kubeconfig namespace pod container binary)
 
   @doc "The saved connections, most recent first."
-  def list do
-    case :persistent_term.get(@cache, nil) do
-      nil ->
-        saved = read()
-        :persistent_term.put(@cache, saved)
-        saved
+  def list, do: state().saved
 
-      saved ->
-        saved
-    end
-  end
+  @doc "The ids of the saved connections that are checked."
+  def selected, do: state().selected
+
+  @doc "Keeps these saved connections checked. Ids that are not in the list are dropped."
+  def put_selected(ids) when is_list(ids), do: store(list(), ids)
 
   @doc """
   Puts a connection that worked first, in place of a saved one with the same
@@ -54,17 +53,17 @@ defmodule Beamdash.LastConnection do
         :ok
 
       entry ->
-        others = Enum.reject(list(), &(identity(&1) == identity(entry)))
-        store(Enum.take([entry | others], cap()))
+        {replaced, others} = Enum.split_with(list(), &(identity(&1) == identity(entry)))
+        store(Enum.take([keep_id(entry, replaced) | others], cap()), selected())
     end
   end
 
   @doc "Deletes the saved connection with this `id`."
-  def delete(id), do: store(Enum.reject(list(), &(&1["id"] == id)))
+  def delete(id), do: store(Enum.reject(list(), &(&1["id"] == id)), selected())
 
   @doc "Forgets every saved connection."
   def forget do
-    :persistent_term.put(@cache, [])
+    :persistent_term.put(@cache, %{saved: [], selected: []})
 
     case path() do
       nil -> :ok
@@ -85,10 +84,27 @@ defmodule Beamdash.LastConnection do
   # Drops the in-memory copy so the next `list/0` reads the file (tests).
   def reload, do: :persistent_term.erase(@cache) |> then(fn _ -> :ok end)
 
-  defp store(saved) do
-    :persistent_term.put(@cache, saved)
-    write(saved)
+  defp store(saved, selected) do
+    ids = Enum.map(saved, & &1["id"])
+    state = %{saved: saved, selected: Enum.filter(selected, &(&1 in ids))}
+    :persistent_term.put(@cache, state)
+    write(state)
   end
+
+  defp state do
+    case :persistent_term.get(@cache, nil) do
+      nil ->
+        state = read()
+        :persistent_term.put(@cache, state)
+        state
+
+      state ->
+        state
+    end
+  end
+
+  defp keep_id(entry, [%{"id" => id} | _]), do: %{entry | "id" => id}
+  defp keep_id(entry, []), do: entry
 
   defp identity(%{"kind" => "node", "node" => node}), do: {"node", node}
   defp identity(entry), do: Map.take(entry, @identity_fields)
@@ -115,14 +131,21 @@ defmodule Beamdash.LastConnection do
          {:ok, map} when is_map(map) <- Jason.decode(json) do
       decode(map)
     else
-      _ -> []
+      _ -> %{saved: [], selected: []}
     end
   end
 
-  defp decode(%{"connections" => list}) when is_list(list),
-    do: Enum.flat_map(list, &List.wrap(normalize_saved(&1)))
+  defp decode(%{"connections" => list} = map) when is_list(list) do
+    saved = Enum.flat_map(list, &List.wrap(normalize_saved(&1)))
+    ids = Enum.map(saved, & &1["id"])
 
-  defp decode(legacy), do: List.wrap(normalize_saved(legacy))
+    checked =
+      if is_list(map["selected"]), do: Enum.filter(map["selected"], &(&1 in ids)), else: []
+
+    %{saved: saved, selected: checked}
+  end
+
+  defp decode(legacy), do: %{saved: List.wrap(normalize_saved(legacy)), selected: []}
 
   defp normalize_saved(%{"id" => id} = map) when is_binary(id) and id != "", do: normalize(map)
   defp normalize_saved(map) when is_map(map), do: normalize(Map.put(map, "id", id()))
@@ -154,7 +177,7 @@ defmodule Beamdash.LastConnection do
   end
 
   # The cookie gives full control of the node: owner-only file and folder.
-  defp write(saved) do
+  defp write(state) do
     with path when is_binary(path) <- path(),
          dir = Path.dirname(path),
          :ok <- File.mkdir_p(dir),
@@ -162,7 +185,11 @@ defmodule Beamdash.LastConnection do
          tmp = path <> ".tmp",
          :ok <- File.write(tmp, ""),
          :ok <- File.chmod(tmp, 0o600),
-         :ok <- File.write(tmp, Jason.encode!(%{"connections" => saved})),
+         :ok <-
+           File.write(
+             tmp,
+             Jason.encode!(%{"connections" => state.saved, "selected" => state.selected})
+           ),
          :ok <- File.rename(tmp, path) do
       :ok
     else

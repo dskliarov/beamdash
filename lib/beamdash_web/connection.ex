@@ -72,6 +72,7 @@ defmodule BeamdashWeb.Connection do
           node_input: if(node, do: Atom.to_string(node), else: last_node(direct["node"] || "")),
           cookie_input: direct["cookie"] || "",
           saved: saved,
+          selected: LastConnection.selected(),
           error: nil,
           method: Settings.connection_method(),
           multiple: Settings.multiple_connections?(),
@@ -401,7 +402,13 @@ defmodule BeamdashWeb.Connection do
   end
 
   def handle_event("saved_selection", params, socket) do
-    {:halt, update(socket, selected: Map.get(params, "ids", []))}
+    connected = Enum.map(Connections.connected(), &to_string(&1.node))
+
+    shown = for entry <- LastConnection.list(), entry["node"] not in connected, do: entry["id"]
+
+    hidden = Enum.reject(LastConnection.selected(), &(&1 in shown))
+    LastConnection.put_selected(hidden ++ List.wrap(Map.get(params, "ids", [])))
+    {:halt, update(socket, selected: LastConnection.selected())}
   end
 
   def handle_event("connect_saved_many", params, socket) do
