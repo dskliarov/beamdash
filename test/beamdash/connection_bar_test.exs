@@ -660,6 +660,20 @@ defmodule Beamdash.ConnectionBarTest do
     )
   end
 
+  test "checked saved connections are kept and restored after a restart" do
+    :ok = LastConnection.forget()
+    :ok = LastConnection.put(%{"kind" => "node", "node" => "api@web-1", "cookie" => ""})
+    :ok = LastConnection.put(%{"kind" => "node", "node" => "api@web-2", "cookie" => ""})
+    [%{"id" => second}, %{"id" => first}] = LastConnection.list()
+
+    {:halt, _} =
+      Connection.handle_event("saved_selection", %{"ids" => [first]}, socket())
+
+    :ok = LastConnection.reload()
+    assert mounted_bar().assigns.conn.selected == [first]
+    refute second in mounted_bar().assigns.conn.selected
+  end
+
   test "a connection that worked is offered again, also after a restart", %{node: node} do
     :ok = LastConnection.forget()
     :ok = Connection.forget_typed()
