@@ -496,12 +496,10 @@ ol.messages pre { white-space: pre-wrap; word-break: break-word; margin: 4px 0 8
 
 /* gen_server marker */
 .kind-icon { display: inline-block; vertical-align: -2px; margin-right: 5px; flex: none; }
-.icon-gen-server rect { fill: none; stroke: var(--accent); stroke-width: 1.5; }
-.icon-gen-server .dot { fill: var(--accent); }
-.icon-supervisor path, .icon-supervisor circle { fill: none; stroke: var(--sup); stroke-width: 1.4; }
-.icon-supervisor .dot { fill: var(--sup); }
-.icon-gen-statem path, .icon-gen-statem circle { fill: none; stroke: var(--statem); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.icon-gen-statem .dot { fill: var(--statem); }
+.icon-gen-server, .icon-gen-statem, .icon-supervisor { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.icon-gen-server { stroke: var(--accent); }
+.icon-gen-statem { stroke: var(--statem); }
+.icon-supervisor { stroke: var(--sup); }
 .legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 8px; max-width: 100%; }
 .legend button.legend-item {
   display: inline-flex; align-items: center; gap: 4px;

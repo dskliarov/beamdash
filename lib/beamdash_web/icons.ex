@@ -1,8 +1,8 @@
 defmodule BeamdashWeb.Icons do
   @moduledoc """
-  Small inline SVG icons marking a process's OTP behaviour. Each kind has
-  its own shape as well as its own colour, so they tell apart without
-  colour too.
+  Inline SVG icons marking a process's OTP behaviour, drawn from Lucide
+  (https://lucide.dev, ISC licence). Each kind has its own shape as well as
+  its own colour, so they tell apart without colour too.
   """
   use Phoenix.Component
 
@@ -26,7 +26,7 @@ defmodule BeamdashWeb.Icons do
     ~H"""
     <svg
       class="kind-icon icon-gen-server"
-      viewBox="0 0 16 16"
+      viewBox="0 0 24 24"
       width="14"
       height="14"
       role="img"
@@ -34,10 +34,10 @@ defmodule BeamdashWeb.Icons do
       {@rest}
     >
       <title>gen_server</title>
-      <rect x="1.5" y="2" width="13" height="5" rx="1.5" />
-      <rect x="1.5" y="9" width="13" height="5" rx="1.5" />
-      <circle cx="4.5" cy="4.5" r="1" class="dot" />
-      <circle cx="4.5" cy="11.5" r="1" class="dot" />
+      <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
+      <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
+      <line x1="6" x2="6.01" y1="6" y2="6" />
+      <line x1="6" x2="6.01" y1="18" y2="18" />
     </svg>
     """
   end
@@ -49,7 +49,7 @@ defmodule BeamdashWeb.Icons do
     ~H"""
     <svg
       class="kind-icon icon-gen-statem"
-      viewBox="0 0 16 16"
+      viewBox="0 0 24 24"
       width="14"
       height="14"
       role="img"
@@ -57,10 +57,9 @@ defmodule BeamdashWeb.Icons do
       {@rest}
     >
       <title>gen_statem</title>
-      <circle cx="3" cy="10" r="2.2" class="dot" />
-      <circle cx="13" cy="10" r="2.2" />
-      <path d="M5.8 10h4.4M8.6 8.3l1.7 1.7-1.7 1.7" />
-      <path d="M12.4 7.4Q8 1.2 3.6 7.4" />
+      <rect width="8" height="8" x="3" y="3" rx="2" />
+      <path d="M7 11v4a2 2 0 0 0 2 2h4" />
+      <rect width="8" height="8" x="13" y="13" rx="2" />
     </svg>
     """
   end
@@ -72,7 +71,7 @@ defmodule BeamdashWeb.Icons do
     ~H"""
     <svg
       class="kind-icon icon-supervisor"
-      viewBox="0 0 16 16"
+      viewBox="0 0 24 24"
       width="14"
       height="14"
       role="img"
@@ -80,11 +79,11 @@ defmodule BeamdashWeb.Icons do
       {@rest}
     >
       <title>supervisor</title>
-      <path d="M8 5.5v2.5M3 11V8h10v3M8 8v3" />
-      <circle cx="8" cy="3.5" r="2" class="dot" />
-      <circle cx="3" cy="12.5" r="1.6" />
-      <circle cx="8" cy="12.5" r="1.6" />
-      <circle cx="13" cy="12.5" r="1.6" />
+      <rect x="16" y="16" width="6" height="6" rx="1" />
+      <rect x="2" y="16" width="6" height="6" rx="1" />
+      <rect x="9" y="2" width="6" height="6" rx="1" />
+      <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" />
+      <path d="M12 12V8" />
     </svg>
     """
   end
