@@ -1382,7 +1382,68 @@ defmodule Beamdash.ConnectionBarTest do
     assert s.assigns.conn.kube_pods == ["app-1"]
     assert s.assigns.conn.kube_restore_ref == nil
 
-    assert_receive {:beamdash_kube_connected, _ctx, _result}, 10_000
+    assert_receive {:beamdash_kube_batch, [{_ctx, _result}]}, 10_000
+  end
+
+  test "connect_kubectl with several checked pods connects each one with the first pod's binary" do
+    s =
+      Phoenix.Component.assign(mounted_bar(),
+        conn:
+          Map.merge(mounted_bar().assigns.conn, %{
+            method: :kubectl,
+            multiple: true,
+            kube_cluster: "/tmp/prod.yaml",
+            kube_namespace: "shop",
+            kube_pods: ["app-1", "app-2"],
+            kube_pods_checked: ["app-1", "app-2"],
+            kube_pod: "app-1",
+            kube_containers: [],
+            kube_container: "",
+            kube_binaries: ["/app/bin/a"],
+            kube_binary: "/app/bin/a"
+          })
+      )
+
+    {:halt, s} =
+      Connection.handle_event(
+        "connect_kubectl",
+        %{"namespace" => "shop", "container" => "", "binary" => "/app/bin/a"},
+        s
+      )
+
+    assert s.assigns.conn.connecting
+    assert_receive {:beamdash_kube_batch, results}, 10_000
+    assert Enum.map(results, fn {ctx, _} -> ctx.pod end) == ["app-1", "app-2"]
+    assert Enum.all?(results, fn {ctx, _} -> ctx.binary == "/app/bin/a" end)
+  end
+
+  test "select_kube_pods lists the binaries from the first checked pod and ignores unknown pods" do
+    s =
+      Phoenix.Component.assign(mounted_bar(),
+        conn:
+          Map.merge(mounted_bar().assigns.conn, %{
+            method: :kubectl,
+            multiple: true,
+            kube_cluster: "/tmp/prod.yaml",
+            kube_namespace: "shop",
+            kube_pods: ["app-1", "app-2"],
+            kube_pods_checked: [],
+            kube_pod: "",
+            kube_containers: nil,
+            kube_binaries: nil
+          })
+      )
+
+    {:halt, s} =
+      Connection.handle_event(
+        "select_kube_pods",
+        %{"namespace" => "shop", "pods" => ["app-2", "ghost", "app-1"]},
+        s
+      )
+
+    assert s.assigns.conn.kube_pods_checked == ["app-2", "app-1"]
+    assert s.assigns.conn.kube_pod == "app-2"
+    assert s.assigns.conn.kube_pods_listing or s.assigns.conn.kube_restore_ref != nil
   end
 
   test "List pods fills the pod dropdown in the bar" do

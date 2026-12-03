@@ -24,7 +24,9 @@ defmodule Beamdash.Store do
     anomalies: [:pid, :measure],
     logs: [:level],
     memory: [],
-    ai_analyses: [:subject]
+    ai_analyses: [:subject],
+    bench: [],
+    bench_scenarios: []
   }
 
   @defaults %{
@@ -33,6 +35,9 @@ defmodule Beamdash.Store do
     logs: %{max_age_days: 3, max_rows: 300_000},
     memory: %{max_age_days: 7, max_rows: 25_000},
     ai_analyses: %{max_age_days: 90, max_rows: 10_000},
+    bench: %{max_age_days: 90, max_rows: 500},
+    # saved scenarios are kept for years: a scenario is a deliberate save
+    bench_scenarios: %{max_age_days: 3650, max_rows: 1_000},
     plugin_events: %{max_age_days: 30, max_rows: 100_000}
   }
 
@@ -220,20 +225,9 @@ defmodule Beamdash.Store do
 
     # version 2 added the memory kind; IF NOT EXISTS creates only the missing tables
     if version < 2 do
-      for {kind, keys} <- @kinds do
-        key_cols = Enum.map(keys, &"#{&1} TEXT")
-
-        run(
-          db,
-          "CREATE TABLE IF NOT EXISTS #{kind} (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, " <>
-            "node TEXT NOT NULL, #{Enum.join(key_cols ++ ["data TEXT NOT NULL"], ", ")})"
-        )
-
-        run(db, "CREATE INDEX IF NOT EXISTS #{kind}_at ON #{kind} (at)")
-
-        for key <- keys,
-            do: run(db, "CREATE INDEX IF NOT EXISTS #{kind}_#{key} ON #{kind} (#{key}, at)")
-      end
+      for {kind, keys} <- @kinds,
+          kind not in [:bench, :bench_scenarios],
+          do: create_kind(db, kind, keys)
 
       run(db, "PRAGMA user_version = 2")
     end
@@ -261,6 +255,33 @@ defmodule Beamdash.Store do
 
       run(db, "PRAGMA user_version = 3")
     end
+
+    # version 4 added the bench runs; databases from before it have no table for them
+    if version < 4 do
+      create_kind(db, :bench, Map.fetch!(@kinds, :bench))
+      run(db, "PRAGMA user_version = 4")
+    end
+
+    # version 5 added the saved bench scenarios
+    if version < 5 do
+      create_kind(db, :bench_scenarios, Map.fetch!(@kinds, :bench_scenarios))
+      run(db, "PRAGMA user_version = 5")
+    end
+  end
+
+  defp create_kind(db, kind, keys) do
+    key_cols = Enum.map(keys, &"#{&1} TEXT")
+
+    run(
+      db,
+      "CREATE TABLE IF NOT EXISTS #{kind} (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, " <>
+        "node TEXT NOT NULL, #{Enum.join(key_cols ++ ["data TEXT NOT NULL"], ", ")})"
+    )
+
+    run(db, "CREATE INDEX IF NOT EXISTS #{kind}_at ON #{kind} (at)")
+
+    for key <- keys,
+        do: run(db, "CREATE INDEX IF NOT EXISTS #{kind}_#{key} ON #{kind} (#{key}, at)")
   end
 
   defp purge_all(db, policy, now) do

@@ -256,5 +256,8 @@ defmodule Beamdash.Format do
   def error({:epmd_discovery_failed, reason}),
     do: "Could not discover the node's distribution port via epmd: #{inspect(reason)}"
 
+  # A connect that ran past its time limit and was killed (see @connect_timeout)
+  def error(:connect_timeout), do: "The connect did not finish in time. Try again."
+
   def error(other), do: inspect(other)
 end
