@@ -97,6 +97,50 @@ defmodule Beamdash.SettingsTest do
     refute Map.has_key?(Settings.path() |> File.read!() |> Jason.decode!(), "auto_reconnect")
   end
 
+  test "same application only is on until switched off, and saved only while off" do
+    on_exit(fn ->
+      :ok = Settings.put_same_application_only(true)
+      :ok = Settings.put_multiple_connections(false)
+    end)
+
+    :ok = Settings.put_multiple_connections(true)
+    :ok = Settings.reload()
+    assert Settings.same_application_only?()
+    view = BeamdashWeb.SettingsLive
+
+    {:ok, socket} =
+      view.mount(%{}, %{}, Beamdash.Test.Fixture.with_conn(%Phoenix.LiveView.Socket{}))
+
+    assert socket.assigns.same_application_only
+
+    {:noreply, socket} = view.handle_event("toggle_same_application_only", %{}, socket)
+    refute socket.assigns.same_application_only
+    assert %{"mixed_applications" => true} = Settings.path() |> File.read!() |> Jason.decode!()
+    :ok = Settings.reload()
+    refute Settings.same_application_only?()
+
+    html =
+      socket.assigns
+      |> Map.put(:syntax, :erlang)
+      |> view.render()
+      |> Phoenix.LiveViewTest.rendered_to_string()
+
+    assert html =~ ~r/id="same-application-only"[^>]*role="switch"[^>]*aria-checked="false"/s
+
+    {:noreply, socket} = view.handle_event("toggle_same_application_only", %{}, socket)
+    assert socket.assigns.same_application_only
+    refute Map.has_key?(Settings.path() |> File.read!() |> Jason.decode!(), "mixed_applications")
+
+    # the switch is only offered while multiple connections are on
+    html =
+      socket.assigns
+      |> Map.merge(%{syntax: :erlang, multiple_connections: false})
+      |> view.render()
+      |> Phoenix.LiveViewTest.rendered_to_string()
+
+    refute html =~ ~s(id="same-application-only")
+  end
+
   test "multiple connections is off until switched on, and saved" do
     on_exit(fn -> :ok = Settings.put_multiple_connections(false) end)
     :ok = Settings.put_multiple_connections(false)

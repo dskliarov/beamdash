@@ -36,6 +36,7 @@ defmodule Beamdash.Settings do
   @connection_method_key {__MODULE__, :connection_method}
   @reconnect_key {__MODULE__, :auto_reconnect}
   @multi_key {__MODULE__, :multiple_connections}
+  @same_app_key {__MODULE__, :same_application_only}
   @snapshots_key {__MODULE__, :snapshots_enabled}
   @source_dirs_key {__MODULE__, :source_dirs}
   @ai_key {__MODULE__, :ai_provider}
@@ -437,6 +438,34 @@ defmodule Beamdash.Settings do
   end
 
   @doc """
+  Whether multiple connections must all be to the same application (see
+  `Beamdash.Connections.check_application/2`). On by default: that is what
+  the Compare page and the combined logs were built around. Turning it off
+  lets unrelated nodes be connected side by side, an app and the services it
+  talks to in one local Docker stack, say.
+
+  It is saved only while off, as `"mixed_applications": true`, so a settings
+  file from before this setting existed reads as on.
+  """
+  def same_application_only? do
+    case :persistent_term.get(@same_app_key, nil) do
+      nil ->
+        enabled = read()["mixed_applications"] != true
+        :persistent_term.put(@same_app_key, enabled)
+        enabled
+
+      enabled ->
+        enabled
+    end
+  end
+
+  def put_same_application_only(enabled) when is_boolean(enabled) do
+    :persistent_term.put(@same_app_key, enabled)
+    save("mixed_applications", if(enabled, do: nil, else: true))
+    :ok
+  end
+
+  @doc """
   Whether snapshot collection is on: `Beamdash.Sampler` stores process
   snapshots and anomaly history, and the Snapshots tab and the History tab
   are shown. Off until switched on in Settings; saved for the next start.
@@ -568,6 +597,7 @@ defmodule Beamdash.Settings do
     :persistent_term.erase(@connection_method_key)
     :persistent_term.erase(@reconnect_key)
     :persistent_term.erase(@multi_key)
+    :persistent_term.erase(@same_app_key)
     :persistent_term.erase(@snapshots_key)
     :persistent_term.erase(@source_dirs_key)
     :persistent_term.erase(@ai_key)

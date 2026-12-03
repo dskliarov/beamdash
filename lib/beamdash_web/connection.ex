@@ -842,10 +842,14 @@ defmodule BeamdashWeb.Connection do
 
   # One application per batch. A kubectl entry whose application is not known
   # yet is connected on its own, since two unknown ones could be different.
+  # With "Same application only" off in Settings, any mix may be connected.
   defp check_batch([first | _] = entries) do
     identity = batch_identity(first)
 
     cond do
+      not Settings.same_application_only?() ->
+        :ok
+
       Enum.any?(entries, &(batch_identity(&1) != identity)) ->
         {:error,
          "The checked connections run different applications. Connect each one on its own."}
