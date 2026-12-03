@@ -534,20 +534,19 @@ defmodule Beamdash.KubectlTest do
 
       {:ok, a} = connect.("pod-a")
       {:ok, b} = connect.("pod-b")
-      key_a = {:beamdash_epmd, :target, ~c"app", ~c"10.0.0.5"}
-      key_b = {:beamdash_epmd, :target, ~c"app", ~c"10.0.0.6"}
+      alias Beamdash.EpmdRoutes
 
-      assert a.tunnel.epmd_key == key_a
-      assert b.tunnel.epmd_key == key_b
-      assert is_integer(:persistent_term.get(key_a, nil))
-      assert is_integer(:persistent_term.get(key_b, nil))
+      assert {{127, 0, 0, 1}, port_a} = EpmdRoutes.get(:"app@10.0.0.5")
+      assert {{127, 0, 0, 1}, port_b} = EpmdRoutes.get(:"app@10.0.0.6")
+      assert port_a == a.tunnel.dist_local
+      assert port_b == b.tunnel.dist_local
 
       Kubectl.close(a.tunnel)
-      assert :persistent_term.get(key_a, nil) == nil
-      assert is_integer(:persistent_term.get(key_b, nil))
+      assert EpmdRoutes.get(:"app@10.0.0.5") == nil
+      assert EpmdRoutes.get(:"app@10.0.0.6") != nil
 
       Kubectl.close(b.tunnel)
-      assert :persistent_term.get(key_b, nil) == nil
+      assert EpmdRoutes.get(:"app@10.0.0.6") == nil
     end
 
     test "passes -c container to exec when one is given" do
@@ -775,26 +774,27 @@ defmodule Beamdash.KubectlTest do
   end
 
   describe "closing a tunnel" do
-    test "erases its own EPMD entry, but keeps a newer tunnel's entry for the same node" do
-      key = {:beamdash_epmd, :target, :"guard-test", "guard-host"}
-      on_exit(fn -> :persistent_term.erase(key) end)
+    test "erases its own EPMD route, but keeps a newer tunnel's route for the same node" do
+      alias Beamdash.EpmdRoutes
+      node = :"guard-test@guard-host"
+      on_exit(fn -> EpmdRoutes.delete(node) end)
 
       tunnel = %Beamdash.Kubectl.Tunnel{
         epmd_port: nil,
         dist_port: nil,
-        epmd_key: key,
+        node: node,
         dist_local: 1000
       }
 
-      # a newer tunnel to the same node has taken the key
-      :persistent_term.put(key, 2000)
+      # a newer tunnel to the same node has replaced the route
+      :ok = EpmdRoutes.put(node, {127, 0, 0, 1}, 2000)
       assert :ok = Beamdash.Kubectl.close(tunnel)
-      assert :persistent_term.get(key) == 2000
+      assert EpmdRoutes.get(node) == {{127, 0, 0, 1}, 2000}
 
-      # our own entry is erased
-      :persistent_term.put(key, 1000)
+      # our own route is erased
+      :ok = EpmdRoutes.put(node, {127, 0, 0, 1}, 1000)
       assert :ok = Beamdash.Kubectl.close(tunnel)
-      assert :persistent_term.get(key, nil) == nil
+      assert EpmdRoutes.get(node) == nil
     end
   end
 end

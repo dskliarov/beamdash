@@ -270,6 +270,24 @@ so Mix releases in `/app` and relx releases in e.g. `/opt/<name>` both work). be
 name and cookie off the pod itself, then opens the `kubectl port-forward`
 tunnels distribution needs to reach it; no `node@host` or cookie to type.
 
+To connect to a node running in a local Docker container (a `docker compose`
+stack, say), switch the connection bar to **Docker**. beamdash looks through
+the running containers (`docker ps`, then `docker top` for each) and lists the
+ones with an Erlang or Elixir node started with `-name` or `-sname`; pick one
+and click **Connect**. The node name and cookie are read from the BEAM's
+command line (or `RELEASE_COOKIE`, or the node's `.erlang.cookie`), so again
+there's nothing to type. Nodes in such containers usually advertise a host you
+can't reach from outside (`app@127.0.0.1`, or a name only Docker's DNS
+resolves), so beamdash ignores it and connects to the container's own IP.
+
+This needs the host to be able to reach container IPs, which is the case on
+Linux, including Docker inside WSL2. **It does not work with Docker Desktop on
+macOS**: Docker Desktop runs containers in a Linux VM, and their IPs only
+exist inside that VM, so the Mac can list the containers but can't open a
+connection to them. (OrbStack does route container IPs to the Mac, so it
+works there.) The details, and what supporting Docker Desktop would take, are
+in the `Beamdash.Docker` moduledoc.
+
 ## Jev: suggested next step (optional)
 
 Both process panels (Processes and GC tabs) end with **Jev: next step**:

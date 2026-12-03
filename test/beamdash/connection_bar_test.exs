@@ -150,6 +150,90 @@ defmodule Beamdash.ConnectionBarTest do
     assert unchanged.assigns.conn.kube_container == "app"
   end
 
+  test "the Docker method lists the containers with a node, and a connected one shows its container" do
+    nodes = [
+      %{container: "pace-keeper-1", image: "pk:1", node: :"pk@pk-1.local"},
+      %{container: "rtb-gateway", image: "gw:1", node: :"rtb-gateway@127.0.0.1"}
+    ]
+
+    conn =
+      Map.merge(socket().assigns.conn, %{
+        method: :docker,
+        docker_nodes: nodes,
+        docker_container: "rtb-gateway",
+        docker_listing: false
+      })
+
+    html = bar(%{assigns: %{conn: conn}})
+    assert html =~ ~s(id="connect-docker-form")
+    assert html =~ "pace-keeper-1 · pk@pk-1.local"
+    assert html =~ ~r/<option selected value="rtb-gateway"|<option value="rtb-gateway" selected/
+
+    html = bar(%{assigns: %{conn: %{conn | docker_nodes: []}}})
+    refute html =~ ~s(id="connect-docker-form")
+    assert html =~ "No running container has an Erlang or Elixir node"
+
+    html =
+      bar(%{
+        assigns: %{
+          conn: %{
+            status: :connected,
+            node: :"pk@pk-1.local",
+            info: nil,
+            node_input: "",
+            error: nil,
+            docker_target: %{container: "pace-keeper-1"}
+          }
+        }
+      })
+
+    assert html =~ "<strong>pace-keeper-1</strong>"
+  end
+
+  test "a Docker container the page did not list is not connected to" do
+    conn =
+      Map.merge(socket().assigns.conn, %{
+        connecting: nil,
+        docker_nodes: [%{container: "pk-1", image: "pk:1", node: :"pk@pk-1"}],
+        docker_container: "pk-1"
+      })
+
+    socket = Phoenix.Component.assign(socket(), :conn, conn)
+
+    assert {:halt, unchanged} =
+             Connection.handle_event("connect_docker", %{"container" => "--help"}, socket)
+
+    assert unchanged.assigns.conn.connecting == nil
+
+    assert {:halt, unchanged} =
+             Connection.handle_event(
+               "select_docker_container",
+               %{"container" => "--help"},
+               socket
+             )
+
+    assert unchanged.assigns.conn.docker_container == "pk-1"
+  end
+
+  test "a Docker listing that is not the latest one is dropped" do
+    conn = Map.merge(socket().assigns.conn, %{docker_ref: make_ref(), docker_nodes: nil})
+    socket = Phoenix.Component.assign(socket(), :conn, conn)
+
+    stale =
+      {:beamdash_docker_listed, make_ref(), {:ok, [%{container: "x", image: "", node: :x@y}]}}
+
+    assert {:halt, socket} = Connection.handle_info(stale, socket)
+    assert socket.assigns.conn.docker_nodes == nil
+
+    latest =
+      {:beamdash_docker_listed, conn.docker_ref,
+       {:ok, [%{container: "x", image: "", node: :x@y}]}}
+
+    assert {:halt, socket} = Connection.handle_info(latest, socket)
+    assert [%{container: "x"}] = socket.assigns.conn.docker_nodes
+    assert socket.assigns.conn.docker_container == "x"
+  end
+
   test "the filter hides the connections that are not selected, and Show all lifts it" do
     connections = [
       %{server: Target, node: :api@a, status: :connected, identity: nil},

@@ -259,5 +259,29 @@ defmodule Beamdash.Format do
   # A connect that ran past its time limit and was killed (see @connect_timeout)
   def error(:connect_timeout), do: "The connect did not finish in time. Try again."
 
+  def error({:docker_failed, {status, output}}) when is_integer(status) and is_binary(output),
+    do: "docker failed (exit #{status}): #{output}"
+
+  def error({:docker_failed, reason}), do: "docker failed: #{inspect(reason)}"
+
+  def error({:docker_unreachable, container, address, reason}),
+    do:
+      "Could not reach #{container} at #{address} (#{reason}). On Linux the host can reach " <>
+        "every container's IP; Docker Desktop on macOS keeps them inside its VM, so this " <>
+        "connection does not work there."
+
+  def error({:container_not_found, node}),
+    do: "No running Docker container has the node #{node} in it."
+
+  def error({:no_beam, container}),
+    do: "No Erlang or Elixir node is running in the container #{container}."
+
+  def error(:beam_not_distributed),
+    do:
+      "The node in this container was started without -name or -sname, so it can't be connected to."
+
+  def error({:no_container_address, name}),
+    do: "The container #{name} has no IP address on any network."
+
   def error(other), do: inspect(other)
 end

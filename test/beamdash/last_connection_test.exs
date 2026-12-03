@@ -57,6 +57,25 @@ defmodule Beamdash.LastConnectionTest do
       assert [%{"app" => ""}] = LastConnection.list()
     end
 
+    test "a docker entry keeps its container and image repository, one entry per container" do
+      docker = fn node ->
+        %{"kind" => "docker", "node" => node, "app" => "pace-keeper", "container" => "pk-1"}
+      end
+
+      :ok = LastConnection.put(docker.("pk@pk-1.old"))
+      :ok = LastConnection.put(docker.("pk@pk-1.local"))
+
+      assert [
+               %{
+                 "kind" => "docker",
+                 "container" => "pk-1",
+                 "node" => "pk@pk-1.local",
+                 "app" => "pace-keeper",
+                 "cookie" => ""
+               }
+             ] = LastConnection.list()
+    end
+
     test "an entry from a file written before the app field gets its app on read" do
       path = LastConnection.path()
       File.mkdir_p!(Path.dirname(path))

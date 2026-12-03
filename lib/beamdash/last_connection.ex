@@ -4,7 +4,10 @@ defmodule Beamdash.LastConnection do
   most recent first. A plain node keeps its node and cookie. A Kubernetes
   connection also keeps the kubeconfig, namespace, pod, container and binary,
   and the node and cookie read from the pod, so reconnecting needs no kubectl
-  listing.
+  listing. A Docker connection keeps the container name and the node it ran
+  last time (for showing it), but no cookie: the node and cookie are read
+  from the container again on every connect, which takes a moment locally
+  and keeps working when the container is recreated with a new cookie.
 
   Saved after a successful connection, as JSON in
   `<user config dir>/beamdash/last_connection.json` (on macOS
@@ -13,10 +16,11 @@ defmodule Beamdash.LastConnection do
   and cookie, is read as one entry. `config :beamdash, :last_connection_file`
   points elsewhere; `false` turns remembering off.
 
-  An entry is a map with string keys: `id`, `kind` (`"node"` or `"kubectl"`),
-  `node`, `cookie`, `app` (the node name prefix, or the image repository for
-  `"kubectl"`, `""` when unknown), and for `"kubectl"` also `kubeconfig`,
-  `namespace`, `pod`, `container` and `binary` (`""` where unused).
+  An entry is a map with string keys: `id`, `kind` (`"node"`, `"kubectl"` or
+  `"docker"`), `node`, `cookie`, `app` (the node name prefix, or the image
+  repository for `"kubectl"` and `"docker"`, `""` when unknown), for
+  `"kubectl"` also `kubeconfig`, `namespace`, `pod`, `container` and `binary`
+  (`""` where unused), and for `"docker"` also `container`.
 
   Ten entries are kept while multiple connections are off, thirty when on.
   Shrinking the list happens on the next save, not on read.
@@ -113,7 +117,7 @@ defmodule Beamdash.LastConnection do
 
   defp normalize(%{"node" => node} = attrs) when is_binary(node) and node != "" do
     entry = Map.new(@fields, &{&1, text(attrs[&1])})
-    kind = if entry["kind"] == "kubectl", do: "kubectl", else: "node"
+    kind = if entry["kind"] in ["kubectl", "docker"], do: entry["kind"], else: "node"
     app = if kind == "node", do: Connections.node_app(node), else: entry["app"]
     Map.merge(entry, %{"id" => text(attrs["id"]), "kind" => kind, "app" => app})
   end

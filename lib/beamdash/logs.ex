@@ -18,6 +18,9 @@ defmodule Beamdash.Logs do
       handler cannot be added, it falls back to following `kubectl logs -f`
       through a Port, sending new entries to subscribers at most every
       100 ms (also the only kubectl mode with `kubectl_logger: false`).
+    * a Docker connection is read like a Direct one, through the logger
+      handler. (`docker logs` could give it the same backlog a Kubernetes
+      connection gets; that isn't done yet.)
 
   The last 2,000 entries are kept (newest first) across connections, as
   `Beamdash.Crashes` keeps its reports. A broken source never crashes this
@@ -286,6 +289,9 @@ defmodule Beamdash.Logs do
   defp start(state) do
     case safe(fn -> state.source_fun.(state.target) end) do
       {:ok, :direct} ->
+        start_direct(state)
+
+      {:ok, {:docker, _container}} ->
         start_direct(state)
 
       {:ok, {:kubectl, %{} = k}} ->
