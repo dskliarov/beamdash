@@ -43,6 +43,8 @@ defmodule BeamdashWeb.Connection do
   # bar of each page mounted soon after fills without running kubectl again
   @kube_cache {__MODULE__, :kube_cache}
   @kube_cache_ms 60_000
+  # a pod's connect is given this long; one that runs past it is that pod's error
+  @kube_connect_timeout 300_000
   @progress_ms 1_000
 
   def on_mount(:default, _params, session, socket) do
@@ -419,28 +421,36 @@ defmodule BeamdashWeb.Connection do
       pods = connect_pods(socket.assigns.conn)
       save_kube_selection(socket, binary)
       pid = self()
-      work = Enum.zip(pods, Connections.targets_for_connect(length(pods)))
+
+      ctxs =
+        Enum.zip(pods, Connections.targets_for_connect(length(pods)))
+        |> Enum.map(fn {pod, server} ->
+          %{
+            cluster: cluster,
+            namespace: namespace,
+            pod: pod,
+            container: container,
+            binary: binary,
+            server: server
+          }
+        end)
 
       {:ok, _} =
         Task.start(fn ->
+          # on_timeout: a pod that hangs is that pod's error, and the batch still
+          # finishes. An ordered stream lines each result up with its ctx.
           results =
-            work
-            |> Task.async_stream(
-              fn {pod, server} ->
-                ctx = %{
-                  cluster: cluster,
-                  namespace: namespace,
-                  pod: pod,
-                  container: container,
-                  binary: binary,
-                  server: server
-                }
-
-                {ctx, connect_kubectl(ctx)}
-              end,
-              timeout: :infinity
+            ctxs
+            |> Task.async_stream(&connect_pod/1,
+              timeout: @kube_connect_timeout,
+              on_timeout: :kill_task,
+              ordered: true
             )
-            |> Enum.map(fn {:ok, result} -> result end)
+            |> Enum.zip(ctxs)
+            |> Enum.map(fn
+              {{:ok, result}, _ctx} -> result
+              {{:exit, reason}, ctx} -> {ctx, {:error, reason}}
+            end)
 
           send(pid, {:beamdash_kube_batch, results})
         end)
@@ -1225,6 +1235,14 @@ defmodule BeamdashWeb.Connection do
           kube_binary: ctx.binary
         )
     end
+  end
+
+  # One pod of a connect. A crash here is that pod's error, so the batch still
+  # reports every pod.
+  defp connect_pod(ctx) do
+    {ctx, connect_kubectl(ctx)}
+  catch
+    kind, reason -> {ctx, {:error, {kind, reason}}}
   end
 
   defp connect_kubectl(ctx) do
