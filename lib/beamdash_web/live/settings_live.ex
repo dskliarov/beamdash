@@ -22,6 +22,7 @@ defmodule BeamdashWeb.SettingsLive do
        ai_loading: nil,
        auto_reconnect: Settings.auto_reconnect?(),
        multiple_connections: Settings.multiple_connections?(),
+       same_application_only: Settings.same_application_only?(),
        snapshots_enabled: Settings.snapshots_enabled?(),
        saved_connections: saved(),
        browser: nil,
@@ -315,6 +316,14 @@ defmodule BeamdashWeb.SettingsLive do
     {:noreply, if(enabled, do: socket, else: disconnect_others(socket))}
   end
 
+  # Only new connections are checked: turning it back on leaves the
+  # connections already made alone, mixed or not.
+  def handle_event("toggle_same_application_only", _, socket) do
+    enabled = not Settings.same_application_only?()
+    :ok = Settings.put_same_application_only(enabled)
+    {:noreply, assign(socket, same_application_only: enabled)}
+  end
+
   def handle_event("toggle_auto_reconnect", _, socket) do
     enabled = not Settings.auto_reconnect?()
     :ok = Settings.put_auto_reconnect(enabled)
@@ -512,8 +521,8 @@ defmodule BeamdashWeb.SettingsLive do
           <div>
             <strong id="multiple-setting-label">Allow multiple connections</strong>
             <p id="multiple-setting-help" class="muted small">
-              Stay connected to several nodes of the same application, such as several pods
-              of one deployment, and switch between them in the connection bar. Off keeps one
+              Stay connected to several nodes, such as several pods of one deployment, and
+              switch between them in the connection bar. Off keeps one
               connection: connecting replaces the current one. Turning it off disconnects every
               node but the one you are looking at.
             </p>
@@ -529,6 +538,31 @@ defmodule BeamdashWeb.SettingsLive do
             class={["settings-switch", @multiple_connections && "on"]}
           ><span class="settings-switch-knob" aria-hidden="true"></span></button>
           <span class="small" role="status">{if @multiple_connections, do: "On", else: "Off"}</span>
+        </div>
+        <div :if={@multiple_connections} class="settings-toggle-row">
+          <div>
+            <strong id="same-app-setting-label">Same application only</strong>
+            <p id="same-app-setting-help" class="muted small">
+              Refuse a connection to a node of a different application than the ones already
+              connected, so Compare and the combined logs always show one application. Off
+              lets unrelated nodes be connected together, such as an app and the services
+              it uses in a local Docker stack. Turning it on again leaves the current
+              connections as they are.
+            </p>
+          </div>
+          <button
+            type="button"
+            id="same-application-only"
+            role="switch"
+            aria-checked={to_string(@same_application_only)}
+            aria-labelledby="same-app-setting-label"
+            aria-describedby="same-app-setting-help"
+            phx-click="toggle_same_application_only"
+            class={["settings-switch", @same_application_only && "on"]}
+          ><span class="settings-switch-knob" aria-hidden="true"></span></button>
+          <span class="small" role="status">
+            {if @same_application_only, do: "On", else: "Off"}
+          </span>
         </div>
         <div class="settings-toggle-row">
           <div>

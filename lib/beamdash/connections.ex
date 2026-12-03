@@ -87,12 +87,15 @@ defmodule Beamdash.Connections do
   `:ok` when a connection with `identity` (`{:direct, name}` or
   `{:kubectl, repository}` or `{:docker, repository}`, shown as `label`) may
   be added. With multiple
-  connections off a connect replaces the current one, so it always may.
+  connections off a connect replaces the current one, so it always may, and
+  with `Beamdash.Settings.same_application_only?/0` off any application may
+  join the others.
   """
   def check_application(identity, label) do
     fixed = app()
 
-    if Settings.multiple_connections?() and fixed not in [nil, identity] do
+    if Settings.multiple_connections?() and Settings.same_application_only?() and
+         fixed not in [nil, identity] do
       {_, fixed_name} = fixed
       {_, other} = identity
       {:error, {:different_application, fixed_name, label, other}}
