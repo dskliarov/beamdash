@@ -865,6 +865,36 @@ defmodule Beamdash.PluginsTest do
       assert :up_to_date = Plugins.upgrade(server, :hello_plugin)
     end
 
+    test "an exact pre-release requirement still installs that release", %{
+      base: base,
+      dir: dir
+    } do
+      releases = Path.join(base, "releases")
+      File.write!(releases, "0.2.0\n0.3.0-rc.1\n")
+      Application.put_env(:beamdash, :plugins_hex_cmd, fake_hex(releases))
+      on_exit(fn -> Application.delete_env(:beamdash, :plugins_hex_cmd) end)
+      server = start_plugins(dir)
+
+      install!(server, ~s|{:hello_plugin, "== 0.3.0-rc.1"}|)
+      assert %{resolved: "0.3.0-rc.1"} = entry(server, :hello_plugin)
+    end
+
+    test "a git tag: picks the newest version tag whether or not it has a v", %{
+      base: base,
+      dir: dir
+    } do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}", tag: "0.1.0"}|)
+      git!(repo, ["tag", "0.1.5"])
+      git!(repo, ["tag", "v0.2.0"])
+
+      assert {:upgraded, _, _} = Plugins.upgrade(server, :hello_plugin)
+      assert %{spec_text: spec} = entry(server, :hello_plugin)
+      assert spec =~ ~s|tag: "v0.2.0"|
+    end
+
     test "a fetch that fails frees the plugin for the next upgrade", %{base: base, dir: dir} do
       Application.put_env(:beamdash, :plugins_allow_local_git, true)
       repo = make_repo(base)
