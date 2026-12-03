@@ -43,8 +43,9 @@ defmodule BeamdashWeb.Connection do
   # bar of each page mounted soon after fills without running kubectl again
   @kube_cache {__MODULE__, :kube_cache}
   @kube_cache_ms 60_000
-  # a pod's connect is given this long; one that runs past it is that pod's error
-  @kube_connect_timeout 300_000
+  # a connect (one pod, or one saved connection in a batch) is given this long;
+  # one that runs past it is that entry's error
+  @connect_timeout 300_000
   @progress_ms 1_000
 
   def on_mount(:default, _params, session, socket) do
@@ -442,13 +443,14 @@ defmodule BeamdashWeb.Connection do
           results =
             ctxs
             |> Task.async_stream(&connect_pod/1,
-              timeout: @kube_connect_timeout,
+              timeout: @connect_timeout,
               on_timeout: :kill_task,
               ordered: true
             )
             |> Enum.zip(ctxs)
             |> Enum.map(fn
               {{:ok, result}, _ctx} -> result
+              {{:exit, :timeout}, ctx} -> {ctx, {:error, :connect_timeout}}
               {{:exit, reason}, ctx} -> {ctx, {:error, reason}}
             end)
 
@@ -749,13 +751,22 @@ defmodule BeamdashWeb.Connection do
 
     {:ok, _} =
       Task.start(fn ->
+        # As in the kube batch: a hung or crashed entry is its own error, and the
+        # ordered stream lines each result up with its entry and server.
         results =
           work
           |> Task.async_stream(
-            fn {entry, server} -> {entry, server, connect_batch_entry(entry, server)} end,
-            timeout: :infinity
+            fn {entry, server} -> {entry, server, connect_entry(entry, server)} end,
+            timeout: @connect_timeout,
+            on_timeout: :kill_task,
+            ordered: true
           )
-          |> Enum.map(fn {:ok, result} -> result end)
+          |> Enum.zip(work)
+          |> Enum.map(fn
+            {{:ok, result}, _} -> result
+            {{:exit, :timeout}, {entry, server}} -> {entry, server, {:error, :connect_timeout}}
+            {{:exit, reason}, {entry, server}} -> {entry, server, {:error, reason}}
+          end)
 
         send(pid, {:beamdash_saved_many, results})
       end)
@@ -763,6 +774,13 @@ defmodule BeamdashWeb.Connection do
     socket
     |> update(error: nil, notice: nil)
     |> put_progress(:connecting, progress_step("Connecting #{length(entries)} connections…", nil))
+  end
+
+  # A crash in one entry's connect is that entry's error, not a lost batch.
+  defp connect_entry(entry, server) do
+    connect_batch_entry(entry, server)
+  catch
+    kind, reason -> {:error, {kind, reason}}
   end
 
   defp connect_batch_entry(%{"kind" => "node"} = entry, server) do
