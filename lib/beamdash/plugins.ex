@@ -31,6 +31,14 @@ defmodule Beamdash.Plugins do
   `{:error, message}`.
 
   A broken plugin shows as `{:failed, message}`; it never stops this process.
+
+  Besides the attached node, this process also keeps the running
+  applications of every connected connection (see `Beamdash.Connections`),
+  read in a task every `refresh_ms`. They aren't used for the statuses
+  above, which still follow the attached node only. They are there so
+  `Beamdash.Plugin.connections/2` can tell a plugin which of the
+  connections run its applications without an rpc to each node on every
+  call.
   """
 
   use GenServer
@@ -57,7 +65,11 @@ defmodule Beamdash.Plugins do
             # app => {caller pid, monitor ref} of the rebuild running
             rebuilding: %{},
             # %{ref, pid} of the startup build task, while it runs
-            startup: nil
+            startup: nil,
+            # node => [{app, vsn}] of every connected connection, see sweep_apps/1
+            apps: %{},
+            # returns the connected connections; tests pass their own
+            connections: &Beamdash.Connections.connected/0
 
   ## API
 
@@ -109,6 +121,23 @@ defmodule Beamdash.Plugins do
   """
   def css_path(server \\ __MODULE__, app), do: GenServer.call(server, {:css_path, app})
 
+  @doc """
+  What `Beamdash.Plugin.connections/2` needs to filter the connections for
+  plugin `app` (an atom or a string): `{:ok, supports, apps}`, where
+  `supports` is the plugin's `[{app, requirement}]` and `apps` maps each
+  node seen connected at the last sweep to its running applications. A
+  node connected since then isn't in `apps` yet. `:error` when no such
+  plugin is installed.
+  """
+  def connection_info(server \\ __MODULE__, app),
+    do: GenServer.call(server, {:connection_info, app})
+
+  @doc false
+  # Remembers the running applications that `Beamdash.Plugin.connections/2`
+  # read itself for a node the last sweep didn't know yet.
+  def put_apps(server \\ __MODULE__, node, running),
+    do: GenServer.cast(server, {:put_apps, node, running})
+
   @doc "The plugins dir of `server`."
   def dir(server \\ __MODULE__), do: GenServer.call(server, :dir)
 
@@ -148,7 +177,8 @@ defmodule Beamdash.Plugins do
       target: Keyword.get(opts, :target, Target),
       refresh_ms: Keyword.get(opts, :refresh_ms, 10_000),
       task_sup: Keyword.get(opts, :task_sup, Beamdash.Plugins.TaskSup),
-      pubsub: Keyword.get(opts, :pubsub, Beamdash.PubSub)
+      pubsub: Keyword.get(opts, :pubsub, Beamdash.PubSub),
+      connections: Keyword.get(opts, :connections, &Beamdash.Connections.connected/0)
     }
 
     {:ok, state, {:continue, :init}}
@@ -176,6 +206,7 @@ defmodule Beamdash.Plugins do
         _ -> state
       end
 
+    send(self(), :sweep_apps)
     {:noreply, recompute(state)}
   end
 
@@ -225,6 +256,13 @@ defmodule Beamdash.Plugins do
     else
       %{building: true} -> {:reply, {:error, :building}, state}
       _ -> {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  def handle_call({:connection_info, app}, _from, state) do
+    case find(state, app) do
+      %{supports: supports} -> {:reply, {:ok, supports, state.apps}, state}
+      nil -> {:reply, :error, state}
     end
   end
 
@@ -345,6 +383,10 @@ defmodule Beamdash.Plugins do
   end
 
   @impl true
+  def handle_cast({:put_apps, node, running}, state),
+    do: {:noreply, %{state | apps: Map.put(state.apps, node, running)}}
+
+  @impl true
   def handle_info({:beamdash_target, {:connected, node}}, state) do
     {:noreply, refresh(%{state | node: node})}
   end
@@ -362,6 +404,18 @@ defmodule Beamdash.Plugins do
   end
 
   def handle_info({:running, _old, _}, state), do: {:noreply, state}
+
+  # The next sweep is scheduled when this one ends, so a slow node (an rpc
+  # can take up to its 5 s timeout) never makes two of them overlap.
+  def handle_info(:sweep_apps, state) do
+    sweep_apps(state)
+    {:noreply, state}
+  end
+
+  def handle_info({:swept_apps, apps}, state) do
+    Process.send_after(self(), :sweep_apps, state.refresh_ms)
+    {:noreply, if(apps == :error, do: state, else: %{state | apps: apps})}
+  end
 
   # the install task's result (it sent its own messages to the caller)
   def handle_info({ref, _result}, %{installing: %{task: ref}} = state) do
@@ -1051,6 +1105,34 @@ defmodule Beamdash.Plugins do
     end)
 
     %{state | refresh: Process.send_after(self(), {:refresh, node}, state.refresh_ms)}
+  end
+
+  # Reads the running applications of every connected connection in one
+  # task and sends them back as `{:swept_apps, %{node => running}}`. A node
+  # that doesn't answer is left out, so a later `Beamdash.Plugin.connections/2`
+  # tries it again itself. Whatever goes wrong, the task still reports back
+  # (with `:error`), because the next sweep is only scheduled then.
+  defp sweep_apps(state) do
+    server = self()
+    connections = state.connections
+
+    Task.Supervisor.start_child(state.task_sup, fn ->
+      apps =
+        try do
+          connections.()
+          |> Enum.map(& &1.node)
+          |> Enum.uniq()
+          |> Task.async_stream(&{&1, Apps.running(&1)}, timeout: 10_000, on_timeout: :kill_task)
+          |> Enum.reduce(%{}, fn
+            {:ok, {node, {:ok, running}}}, acc -> Map.put(acc, node, running)
+            _, acc -> acc
+          end)
+        catch
+          _, _ -> :error
+        end
+
+      send(server, {:swept_apps, apps})
+    end)
   end
 
   defp recompute(state) do
