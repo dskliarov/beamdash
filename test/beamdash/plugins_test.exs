@@ -4,7 +4,7 @@ defmodule Beamdash.PluginsTest do
   # async: false because it compiles and loads the fixture into the VM.
   use ExUnit.Case, async: false
 
-  alias Beamdash.{Plugins, Target}
+  alias Beamdash.{Plugin, Plugins, Target}
   alias Beamdash.Plugins.{Build, Compat}
   alias Beamdash.Test.Fixture
   import Beamdash.Test.PluginFixture, only: [start_app: 2, stop_app: 1]
@@ -1356,6 +1356,69 @@ defmodule Beamdash.PluginsTest do
       :ok = Target.disconnect(target)
       assert_receive {:beamdash_plugins, :changed}, 2_000
       assert entry(server, :hello_plugin).status == :waiting
+    end
+  end
+
+  describe "connections" do
+    # Two connections: one whose node runs hello_app 1.2.0, which
+    # hello_plugin supports ("~> 1.0"), and one whose node runs nothing.
+    setup %{base: base, dir: dir} do
+      {peer_a, node_a} = Fixture.start_peer()
+      {peer_b, node_b} = Fixture.start_peer()
+
+      on_exit(fn ->
+        Fixture.stop_peer(peer_a)
+        Fixture.stop_peer(peer_b)
+      end)
+
+      for node <- [node_a, node_b],
+          do: {:ok, _} = Target.connect(Atom.to_string(node), Fixture.cookie(), start_target())
+
+      start_app(node_a, "1.2.0")
+
+      list = [
+        %{server: :conn_a, node: node_a, status: :connected},
+        %{server: :conn_b, node: node_b, status: :connected}
+      ]
+
+      connections = fn -> list end
+      server = start_plugins(dir, connections: connections, refresh_ms: 100)
+      install!(server, ~s|{:hello_plugin, path: "#{copy_fixture(base)}"}|)
+      opts = [plugins: server, connections: connections]
+
+      %{server: server, node_a: node_a, node_b: node_b, opts: opts}
+    end
+
+    test "lists only the connections whose node runs a supported application", ctx do
+      assert [%{server: :conn_a, node: node}] = Plugin.connections(:hello_plugin, ctx.opts)
+      assert node == ctx.node_a
+    end
+
+    test "a node the last sweep didn't see is read right away", ctx do
+      # The server's sweeps now see no connection at all, as if every
+      # connection had been made since the last one.
+      :sys.replace_state(ctx.server, &%{&1 | connections: fn -> [] end})
+      eventually(fn -> :sys.get_state(ctx.server).apps == %{} end)
+
+      assert [%{server: :conn_a}] = Plugin.connections(:hello_plugin, ctx.opts)
+    end
+
+    test "follows the applications as they start and stop", ctx do
+      stop_app(ctx.node_a)
+      start_app(ctx.node_b, "1.0.0")
+
+      eventually(fn ->
+        match?([%{server: :conn_b}], Plugin.connections(:hello_plugin, ctx.opts))
+      end)
+
+      # a version the plugin doesn't accept doesn't count
+      stop_app(ctx.node_b)
+      start_app(ctx.node_b, "2.0.0")
+      eventually(fn -> Plugin.connections(:hello_plugin, ctx.opts) == [] end)
+    end
+
+    test "is empty for a plugin that isn't installed", ctx do
+      assert Plugin.connections(:nope_plugin, ctx.opts) == []
     end
   end
 end

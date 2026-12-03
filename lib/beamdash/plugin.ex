@@ -95,9 +95,28 @@ defmodule Beamdash.Plugin do
   false`). Then `record/4` and `query/3` return `{:error, :disabled}` and
   collectors don't run. Older beamdash builds have neither: check
   `function_exported?(Beamdash.Plugin, :record, 4)`.
+
+  ## Several connections
+
+  With multiple connections on (see `Beamdash.Settings`), beamdash can be
+  connected to nodes of different applications at once, say a gateway and
+  a few pace-keeper nodes. `Beamdash.Connections.connected/0` lists them
+  all, so a plugin that walks it would also call its rpcs on nodes that
+  don't run its application. `connections/2` lists only the connections
+  whose node runs one of the applications the plugin supports, at a
+  version its `mix.exs` accepts:
+
+      for %{server: server, node: node} <- Beamdash.Plugin.connections(:my_plugin) do
+        Beamdash.Plugin.rpc(:my_app_server, :status, [], 5_000, target: server)
+      end
+
+  It is opt in: `Beamdash.Connections.connected/0` keeps listing every
+  connection. Older beamdash builds don't have it: check
+  `function_exported?(Beamdash.Plugin, :connections, 2)`.
   """
 
-  alias Beamdash.{Apps, Store, Target}
+  alias Beamdash.{Apps, Connections, Plugins, Store, Target}
+  alias Beamdash.Plugins.Compat
 
   @options [:name, :pages, :main, :mcp_tools, :collectors]
   @options_text ":name, :pages, :main, :mcp_tools and :collectors"
@@ -176,6 +195,61 @@ defmodule Beamdash.Plugin do
   @doc "Whether application `app` is running on the attached node."
   @spec app_running?(atom(), GenServer.server()) :: boolean()
   def app_running?(app, target \\ Target), do: app_version(app, target) != :not_running
+
+  @doc """
+  The connected connections whose node runs one of the applications that
+  plugin `app` (the plugin's own app name, such as `:my_plugin`) supports,
+  at a version its `mix.exs` accepts. They are the same maps as
+  `Beamdash.Connections.connected/0` returns (`%{server, node, status,
+  reconnecting, identity}`), in the same order. Returns `[]` when no such
+  plugin is installed.
+
+  This doesn't call every node each time. beamdash reads the running
+  applications of each connection every 10 seconds and this function
+  uses those, so an application started or stopped on a node shows up
+  here within that time. Only a node connected since the last read is
+  asked right away, here, so a fresh connection is never missed.
+
+  `opts` take `plugins:`, the `Beamdash.Plugins` server, and
+  `connections:`, a function that lists the connections instead of
+  `Beamdash.Connections.connected/0`. Both are there for tests.
+  """
+  @spec connections(atom(), keyword()) :: [map()]
+  def connections(app, opts \\ []) when is_atom(app) and is_list(opts) do
+    plugins = Keyword.get(opts, :plugins, Plugins)
+    list_connections = Keyword.get(opts, :connections, &Connections.connected/0)
+
+    case Plugins.connection_info(plugins, app) do
+      {:ok, supports, apps} ->
+        connected = list_connections.()
+        apps = Map.merge(apps, read_missing(plugins, connected, apps))
+
+        Enum.filter(connected, fn %{node: node} ->
+          Compat.status(supports, Map.get(apps, node, [])) == :active
+        end)
+
+      :error ->
+        []
+    end
+  end
+
+  # Reads the running applications of the nodes the plugins server hasn't
+  # seen yet, in parallel, and hands them to it so the next call finds them.
+  defp read_missing(plugins, connected, apps) do
+    connected
+    |> Enum.map(& &1.node)
+    |> Enum.uniq()
+    |> Enum.reject(&Map.has_key?(apps, &1))
+    |> Task.async_stream(&{&1, Apps.running(&1)}, timeout: 10_000, on_timeout: :kill_task)
+    |> Enum.reduce(%{}, fn
+      {:ok, {node, {:ok, running}}}, acc ->
+        Plugins.put_apps(plugins, node, running)
+        Map.put(acc, node, running)
+
+      _, acc ->
+        acc
+    end)
+  end
 
   @doc """
   The version of application `app` running on the attached node, such as
