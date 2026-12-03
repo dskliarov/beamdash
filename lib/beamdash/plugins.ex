@@ -624,20 +624,27 @@ defmodule Beamdash.Plugins do
   defp compile_upgrade(entry, install_dir, tmp, %{src: src} = fetched) do
     ebin = Path.join(tmp, "ebin")
 
-    with {:ok, project} <- read_project(src, entry.app),
-         :ok <- Build.set_aside(entry.modules),
-         {:ok, built} <- build(src, ebin, entry.modules) do
-      {:ok,
-       Map.merge(built, %{
-         install_tmp: tmp,
-         supports: project.supports,
-         spec_text: fetched.spec_text,
-         resolved: fetched.resolved
-       })}
+    with {:ok, project} <- read_project(src, entry.app) do
+      :ok = Build.set_aside(entry.modules)
+
+      case build(src, ebin, entry.modules) do
+        {:ok, built} ->
+          {:ok,
+           Map.merge(built, %{
+             install_tmp: tmp,
+             supports: project.supports,
+             spec_text: fetched.spec_text,
+             resolved: fetched.resolved
+           })}
+
+        {:error, _} = error ->
+          Build.safe_rm_rf(tmp)
+          restore(entry.modules, Path.join(install_dir, "ebin"))
+          error
+      end
     else
       {:error, _} = error ->
         Build.safe_rm_rf(tmp)
-        restore(entry.modules, Path.join(install_dir, "ebin"))
         error
     end
   end
@@ -668,6 +675,12 @@ defmodule Beamdash.Plugins do
 
           {:error, msg} ->
             {:reply, {:error, msg}, state}
+
+          {:failed, msg, why} ->
+            entry = %{entry | failed: why, plugin: nil, modules: []}
+            state = put_in(state.plugins[app], entry)
+            with {:error, save_msg} <- save(state), do: Logger.warning("beamdash: #{save_msg}")
+            {:reply, {:error, msg}, recompute(state)}
         end
     end
   end
@@ -705,8 +718,14 @@ defmodule Beamdash.Plugins do
       {:error, msg} ->
         Build.unload(built.modules)
         undo_install(install_dir, old_dir, built.install_tmp)
-        restore(entry.modules, ebin)
-        {:error, msg}
+
+        case restore(entry.modules, ebin) do
+          :ok ->
+            {:error, msg}
+
+          {:error, why} ->
+            {:failed, msg, "#{msg}; the old version could not be loaded again: #{why}"}
+        end
     end
   end
 
@@ -883,12 +902,12 @@ defmodule Beamdash.Plugins do
   defp restore(modules, ebin) do
     stale = Enum.reject(modules, &current?(&1, ebin))
 
-    if stale != [] do
+    if stale == [] do
+      :ok
+    else
       Build.unload(stale)
       Build.load(stale, ebin)
     end
-
-    :ok
   end
 
   defp current?(module, ebin) do
