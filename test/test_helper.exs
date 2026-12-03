@@ -34,6 +34,12 @@ end)
 
 # The riak_core plugin's integration test needs the sibling checkout
 # ../beamdash-riak-core-plugin: run it with `mix test --only riak_core_plugin`.
-ExUnit.configure(exclude: [:riak_core_plugin])
+# The PostgreSQL bench test needs a database: set BEAMDASH_PG_URL to run it.
+excluded =
+  if System.get_env("BEAMDASH_PG_URL"),
+    do: [:riak_core_plugin],
+    else: [:riak_core_plugin, :postgres]
+
+ExUnit.configure(exclude: excluded)
 
 ExUnit.start()

@@ -138,7 +138,7 @@ defmodule Beamdash.PluginApiTest do
           {"a missing :name", ~s|pages: [{"ok", "OK", Some.Page}]|, ~r/missing :name/},
           {"missing :pages", ~s|name: "x"|, ~r/missing :pages/},
           {"an unknown key", ~s|name: "x", #{@pages}, colour: :red|,
-           ~r/unknown option :colour\. The supported options are :name, :pages, :main, :mcp_tools and :collectors$/},
+           ~r/unknown option :colour\. The supported options are :name, :pages, :main, :mcp_tools, :collectors and :bench_drivers$/},
           {"a main page that isn't one of the pages", ~s|name: "x", #{@pages}, main: "nope"|,
            ~r/:main must be the slug of one of the pages \("ok"\), got: "nope"/},
           {":apps", ~s|name: "x", #{@pages}, apps: [riak_core: "~> 1.0"]|,
@@ -187,7 +187,19 @@ defmodule Beamdash.PluginApiTest do
            ~r/duplicate collector "c"/},
           {"a collector that isn't a 3-tuple",
            ~s|name: "x", #{@pages}, collectors: [{"c", {__MODULE__.C, :run}}]|,
-           ~r/:collectors must be a list of \{name, interval_ms, \{module, fun\}\} tuples/}
+           ~r/:collectors must be a list of \{name, interval_ms, \{module, fun\}\} tuples/},
+          {"a bench driver in another module",
+           ~s|name: "x", #{@pages}, bench_drivers: [{"get", Other.Driver}]|,
+           ~r/driver of bench driver "get" must be a module that is/},
+          {"two bench drivers with one name",
+           ~s|name: "x", #{@pages}, bench_drivers: [{"get", __MODULE__.D}, {"get", __MODULE__.E}]|,
+           ~r/duplicate bench driver name/},
+          {"a bench driver name with a space at the end",
+           ~s|name: "x", #{@pages}, bench_drivers: [{"get ", __MODULE__.D}]|,
+           ~r/without leading or trailing spaces/},
+          {"a bench driver that isn't a {name, module} pair",
+           ~s|name: "x", #{@pages}, bench_drivers: [{"get", "not a module"}]|,
+           ~r/:bench_drivers must be a list of \{name, driver_module\}/}
         ] do
       # Source and options, not the regex: compiled regexes can't be escaped
       # on OTP 28 with Elixir < 1.19.
@@ -231,7 +243,8 @@ defmodule Beamdash.PluginApiTest do
                  # the first page, as none is named
                  main: "one",
                  mcp_tools: [],
-                 collectors: []
+                 collectors: [],
+                 bench_drivers: []
                }
       after
         :code.purge(mod)
@@ -662,6 +675,24 @@ defmodule Beamdash.PluginApiTest do
       """
 
       assert_raise CompileError, ~r/plugin_mount\/3/, fn -> compile(source, mod) end
+    end
+  end
+
+  test "bench drivers are declared as {name, module} pairs, modules nested under the plugin" do
+    mod = unique(GoodBench)
+
+    source =
+      plugin_source(
+        mod,
+        ~s|name: "x", #{@pages}, bench_drivers: [{"riak get", #{inspect(mod)}.Get}]|
+      )
+
+    try do
+      Code.compile_string(source)
+      assert mod.__beamdash_plugin__().bench_drivers == [{"riak get", Module.concat(mod, Get)}]
+    after
+      :code.purge(mod)
+      :code.delete(mod)
     end
   end
 end

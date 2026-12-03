@@ -16,8 +16,6 @@
 -export([start_link/0, names/1, register_node/3, port_please/2,
          address_please/3, listen_port_please/2]).
 
--define(TARGET_KEY, {beamdash_epmd, target}).
-
 start_link() ->
     erl_epmd:start_link().
 
@@ -34,9 +32,9 @@ listen_port_please(Name, Host) ->
     erl_epmd:listen_port_please(Name, Host).
 
 address_please(Name, Host, AddressFamily) ->
-    case persistent_term:get(?TARGET_KEY, undefined) of
-        {Name, Port} ->
-            {ok, {127, 0, 0, 1}, Port, 6};
-        _ ->
-            erl_epmd:address_please(Name, Host, AddressFamily)
+    case persistent_term:get({beamdash_epmd, target, Name, Host}, undefined) of
+        undefined ->
+            erl_epmd:address_please(Name, Host, AddressFamily);
+        Port ->
+            {ok, {127, 0, 0, 1}, Port, 6}
     end.

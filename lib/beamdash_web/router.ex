@@ -38,6 +38,7 @@ defmodule BeamdashWeb.Router do
       live "/kubernetes", KubernetesLive
       live "/logs", LogsLive
       live "/gc", GCLive
+      live "/bench", BenchLive
       live "/trace", TraceLive
       live "/seq", SeqLive
       live "/profile", ProfileLive

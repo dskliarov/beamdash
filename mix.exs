@@ -44,7 +44,8 @@ defmodule Beamdash.MixProject do
       {:nx, "~> 1.0"},
       {:scholar, "~> 0.5"},
       # the event store: snapshots, anomalies, logs and AI analyses, with retention
-      {:exqlite, "~> 0.43"}
+      {:exqlite, "~> 0.43"},
+      {:postgrex, "~> 0.21"}
     ]
   end
 
