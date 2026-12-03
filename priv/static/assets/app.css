@@ -1082,6 +1082,9 @@ table.gc-events td, table.gc-events th { padding: 3px 8px; }
 .connect-panel .method-switch .seg-btn { padding: 4px 14px; font-size: 13px; }
 .conn-rows { display: flex; flex-direction: column; gap: 8px; margin: 0; }
 .saved-connections { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 186px; overflow-y: auto; }
+.kube-pods { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; border: 0; margin: 0; padding: 0 16px 0 0; min-width: 0; }
+.conn-row .kube-pods { grid-column: 1 / -1; }
+.kube-pod-check { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .saved-connection { display: flex; align-items: center; gap: 8px; }
 .saved-connection .saved-connect { flex: 1; min-width: 0; height: auto; padding: 5px 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; line-height: 1.25; }
 .saved-name { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1741,3 +1744,4 @@ button.danger { background: var(--error); border-color: var(--error); color: #ff
 .kube-title { display: flex; gap: 12px; align-items: baseline; margin: 8px 0; font-size: 16px; }
 .sys-cols td, .sys-cols th { padding: 4px 12px 4px 0; vertical-align: top; }
 .kube-warning td { background: var(--warn-bg); }
+.bench-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }

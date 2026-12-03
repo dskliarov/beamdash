@@ -53,6 +53,16 @@ defmodule BeamdashWeb.Layouts do
     if Application.get_env(:beamdash, :has_k8s, false), do: "Kubernetes", else: "kubectl"
   end
 
+  defp kube_connect_label(conn) do
+    checked = length(Map.get(conn, :kube_pods_checked, []))
+
+    cond do
+      Map.get(conn, :connecting) -> "Connecting…"
+      checked > 1 -> "Connect #{checked} pods"
+      true -> "Connect"
+    end
+  end
+
   defp saved_title(%{"kind" => "kubectl"} = entry), do: entry["pod"]
   defp saved_title(entry), do: entry["node"]
 
@@ -431,7 +441,7 @@ defmodule BeamdashWeb.Layouts do
             </form>
 
             <form
-              :if={Map.get(@conn, :kube_pods)}
+              :if={Map.get(@conn, :kube_pods) && !@conn[:multiple]}
               id="select-kube-pod-form"
               phx-change="select_kube_pod"
               class="conn-row"
@@ -448,6 +458,30 @@ defmodule BeamdashWeb.Layouts do
                   {p}
                 </option>
               </select>
+            </form>
+
+            <form
+              :if={Map.get(@conn, :kube_pods) && @conn[:multiple]}
+              id="select-kube-pod-form"
+              phx-change="select_kube_pods"
+              class="conn-row"
+            >
+              <input type="hidden" name="namespace" value={Map.get(@conn, :kube_namespace, "")} />
+              <fieldset
+                class="kube-pods"
+                disabled={@conn.kube_pods == [] or not is_nil(@conn[:connecting])}
+              >
+                <legend class="field-label">Pods</legend>
+                <label :for={p <- @conn.kube_pods} class="kube-pod-check">
+                  <input
+                    type="checkbox"
+                    name="pods[]"
+                    value={p}
+                    checked={p in Map.get(@conn, :kube_pods_checked, [])}
+                  />
+                  {p}
+                </label>
+              </fieldset>
             </form>
             <p :if={@conn[:kube_pods] == []} class="conn-hint muted small">
               No pods found in this namespace.
@@ -498,12 +532,18 @@ defmodule BeamdashWeb.Layouts do
                 phx-disable-with="Connecting…"
                 disabled={@conn.kube_binaries == [] or not is_nil(@conn[:connecting])}
               >
-                {if @conn[:connecting], do: "Connecting…", else: "Connect"}
+                {kube_connect_label(@conn)}
               </button>
             </form>
             <p :if={@conn[:kube_binaries] == []} class="conn-hint muted small">
               No release binaries found in this pod{if @conn[:kube_container],
                 do: " (container #{@conn.kube_container})"}.
+            </p>
+            <p
+              :if={length(Map.get(@conn, :kube_pods_checked, [])) > 1 and @conn[:kube_binaries]}
+              class="conn-hint muted small"
+            >
+              Binaries are listed from {@conn.kube_pod}. Every checked pod connects with the one you pick.
             </p>
           </div>
         </div>
@@ -674,6 +714,7 @@ defmodule BeamdashWeb.Layouts do
        {"/system", :system, "System", "System", "s"},
        {"/nodes", :nodes, "Nodes", "Nodes", "n"},
        {"/load", :load, "Load", "Load Charts", "l"},
+       {"/bench", :bench, "Bench", "Load scenarios: RPC and HTTP steps", "b"},
        {"/apps", :apps, "Apps", "Applications", "a"},
        {"/modules", :modules, "Modules", "Modules", "u"},
        {"/console", :console, "Console", "Remote console", "e"},

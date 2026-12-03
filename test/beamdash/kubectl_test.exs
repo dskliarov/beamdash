@@ -518,6 +518,38 @@ defmodule Beamdash.KubectlTest do
                )
     end
 
+    test "two pods with the same node name keep their own EPMD targets" do
+      exec = fn args ->
+        ip = if "pod-a" in args, do: "10.0.0.5", else: "10.0.0.6"
+        {"app@#{ip}\nsecret_cookie\n", 0}
+      end
+
+      open_forward = fn _kc, _ns, _pod, {local, _remote} ->
+        {:ok, fake_epmd(local, "app", 9999)}
+      end
+
+      connect = fn pod ->
+        Kubectl.connect(nil, "prod", pod, "", "my_app", exec: exec, open_forward: open_forward)
+      end
+
+      {:ok, a} = connect.("pod-a")
+      {:ok, b} = connect.("pod-b")
+      key_a = {:beamdash_epmd, :target, ~c"app", ~c"10.0.0.5"}
+      key_b = {:beamdash_epmd, :target, ~c"app", ~c"10.0.0.6"}
+
+      assert a.tunnel.epmd_key == key_a
+      assert b.tunnel.epmd_key == key_b
+      assert is_integer(:persistent_term.get(key_a, nil))
+      assert is_integer(:persistent_term.get(key_b, nil))
+
+      Kubectl.close(a.tunnel)
+      assert :persistent_term.get(key_a, nil) == nil
+      assert is_integer(:persistent_term.get(key_b, nil))
+
+      Kubectl.close(b.tunnel)
+      assert :persistent_term.get(key_b, nil) == nil
+    end
+
     test "passes -c container to exec when one is given" do
       exec = fn args ->
         assert args == [

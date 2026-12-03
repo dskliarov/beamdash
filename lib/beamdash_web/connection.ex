@@ -84,6 +84,7 @@ defmodule BeamdashWeb.Connection do
           kube_namespaces: [],
           kube_pod: "",
           kube_pods: nil,
+          kube_pods_checked: [],
           kube_pods_listing: false,
           kube_target:
             if(status == :connected,
@@ -298,6 +299,59 @@ defmodule BeamdashWeb.Connection do
      )}
   end
 
+  # With multiple connections on, the pod list is checkboxes. The first checked
+  # pod is the one whose containers and binaries are listed; the connect uses
+  # that binary for every checked pod.
+  def handle_event("select_kube_pods", %{"namespace" => namespace} = params, socket) do
+    conn = socket.assigns.conn
+    namespace = String.trim(namespace)
+    listed = Map.get(conn, :kube_pods) || []
+    picked = params |> Map.get("pods", []) |> List.wrap() |> Enum.filter(&(&1 in listed))
+
+    checked =
+      Enum.filter(conn.kube_pods_checked, &(&1 in picked)) ++ (picked -- conn.kube_pods_checked)
+
+    first = List.first(checked, "")
+
+    cleared =
+      update(socket,
+        kube_pods_checked: checked,
+        kube_pod: first,
+        kube_containers: nil,
+        kube_container: nil,
+        kube_binaries: nil,
+        kube_binary: nil,
+        error: nil
+      )
+
+    cond do
+      namespace != conn.kube_namespace ->
+        {:halt, socket}
+
+      checked == [] ->
+        {:halt, cleared}
+
+      first == conn.kube_pod and conn.kube_binaries != nil ->
+        {:halt, update(socket, kube_pods_checked: checked)}
+
+      true ->
+        Settings.put_kube_selection(%{
+          "cluster" => conn.kube_cluster,
+          "namespace" => namespace,
+          "pod" => first
+        })
+
+        {:halt,
+         start_kube_listing(
+           cleared,
+           conn.kube_cluster,
+           namespace,
+           {:pod, first},
+           Settings.kube_selection()
+         )}
+    end
+  end
+
   # the container dropdown only shows for a pod with more than one
   # container (see `Beamdash.Kubectl.list_containers/4`'s doc); picking a
   # different one re-lists the release binaries there.
@@ -361,25 +415,38 @@ defmodule BeamdashWeb.Connection do
       {:halt, socket}
     else
       namespace = String.trim(namespace)
-      pod = socket.assigns.conn.kube_pod
       cluster = socket.assigns.conn.kube_cluster
+      pods = connect_pods(socket.assigns.conn)
       save_kube_selection(socket, binary)
-
-      ctx = %{
-        cluster: cluster,
-        namespace: namespace,
-        pod: pod,
-        container: container,
-        binary: binary,
-        server: Connections.target_for_connect()
-      }
-
       pid = self()
+      work = Enum.zip(pods, Connections.targets_for_connect(length(pods)))
 
       {:ok, _} =
-        Task.start(fn -> send(pid, {:beamdash_kube_connected, ctx, connect_kubectl(ctx)}) end)
+        Task.start(fn ->
+          results =
+            work
+            |> Task.async_stream(
+              fn {pod, server} ->
+                ctx = %{
+                  cluster: cluster,
+                  namespace: namespace,
+                  pod: pod,
+                  container: container,
+                  binary: binary,
+                  server: server
+                }
 
-      {:halt, put_progress(socket, :connecting, progress_step("Connecting…", nil))}
+                {ctx, connect_kubectl(ctx)}
+              end,
+              timeout: :infinity
+            )
+            |> Enum.map(fn {:ok, result} -> result end)
+
+          send(pid, {:beamdash_kube_batch, results})
+        end)
+
+      label = if length(pods) > 1, do: "Connecting #{length(pods)} pods…", else: "Connecting…"
+      {:halt, put_progress(socket, :connecting, progress_step(label, nil))}
     end
   end
 
@@ -560,58 +627,26 @@ defmodule BeamdashWeb.Connection do
       else: {:halt, socket}
   end
 
-  def handle_info({:beamdash_kube_connected, ctx, result}, socket) do
-    if match?({:error, _}, result), do: Connections.discard(ctx.server)
+  def handle_info({:beamdash_kube_connected, ctx, result}, socket),
+    do: {:halt, finish_kube_connect(socket, ctx, result)}
 
-    case result do
-      {:error, :cancelled} ->
-        {:halt, update(socket, connecting: nil)}
+  def handle_info({:beamdash_kube_batch, results}, socket) do
+    [{first, _} | _] = results
 
-      {:ok, info} ->
-        save_kube_connection(ctx, info)
-        Connections.broadcast()
+    socket =
+      results
+      |> Enum.reduce(socket, fn {ctx, result}, acc ->
+        finish_kube_connect(acc, ctx, result, false)
+      end)
+      |> update(connecting: nil, kube_pod: first.pod, error: batch_error(results))
 
-        {:halt,
-         socket
-         |> update(
-           error: nil,
-           connecting: nil,
-           kube_namespace: ctx.namespace,
-           kube_pod: ctx.pod,
-           kube_container: ctx.container,
-           kube_binary: ctx.binary,
-           saved: LastConnection.list()
-         )
-         |> to_system(info.node)}
+    socket =
+      case Enum.find(results, &match?({_, {:ok, _}}, &1)) do
+        {_ctx, {:ok, info}} -> to_system(socket, info.node)
+        nil -> socket
+      end
 
-      {:error, {:saved_pod_unavailable, reason}} ->
-        {:halt, saved_pod_unavailable(socket, ctx, reason)}
-
-      {:error, {:already_connected, node}} ->
-        socket =
-          case Connections.find_node(Atom.to_string(node)) do
-            %{node: existing} ->
-              socket
-              |> to_node(existing)
-              |> update(notice: "#{existing} is already connected, so it is selected.")
-
-            nil ->
-              update(socket, error: "#{node} is already connected.")
-          end
-
-        {:halt, update(socket, connecting: nil)}
-
-      {:error, reason} ->
-        {:halt,
-         update(socket,
-           error: Format.error(reason),
-           connecting: nil,
-           kube_namespace: ctx.namespace,
-           kube_pod: ctx.pod,
-           kube_container: ctx.container,
-           kube_binary: ctx.binary
-         )}
-    end
+    {:halt, socket}
   end
 
   def handle_info({:beamdash_connecting, server, step}, socket) do
@@ -1110,6 +1145,85 @@ defmodule BeamdashWeb.Connection do
 
         {:halt,
          update(socket, error: Format.error(reason), node_input: node, cookie_input: cookie)}
+    end
+  end
+
+  defp connect_pods(%{multiple: true, kube_pod: pod, kube_pods_checked: [pod | _] = checked}),
+    do: checked
+
+  defp connect_pods(conn), do: [conn.kube_pod]
+
+  # Each pod's own result sets or clears `error`, so after a batch the message
+  # would only describe the last pod to finish. This names every failed pod.
+  defp batch_error(results) do
+    failures = for {ctx, {:error, reason}} <- results, reason != :cancelled, do: {ctx, reason}
+
+    case failures do
+      [] ->
+        nil
+
+      [{_ctx, reason}] when length(results) == 1 ->
+        Format.error(reason)
+
+      _ ->
+        "Could not connect #{length(failures)} of #{length(results)} pods. " <>
+          Enum.map_join(failures, " ", fn {ctx, reason} ->
+            "#{ctx.pod}: #{Format.error(reason)}"
+          end)
+    end
+  end
+
+  # `navigate` is false in a batch: LiveView allows one redirect per socket, so
+  # the batch redirects once, after every pod has finished.
+  defp finish_kube_connect(socket, ctx, result, navigate \\ true) do
+    if match?({:error, _}, result), do: Connections.discard(ctx.server)
+
+    case result do
+      {:error, :cancelled} ->
+        update(socket, connecting: nil)
+
+      {:ok, info} ->
+        save_kube_connection(ctx, info)
+        Connections.broadcast()
+
+        socket
+        |> update(
+          error: nil,
+          connecting: nil,
+          kube_namespace: ctx.namespace,
+          kube_pod: ctx.pod,
+          kube_container: ctx.container,
+          kube_binary: ctx.binary,
+          saved: LastConnection.list()
+        )
+        |> then(&if(navigate, do: to_system(&1, info.node), else: &1))
+
+      {:error, {:saved_pod_unavailable, reason}} ->
+        saved_pod_unavailable(socket, ctx, reason)
+
+      {:error, {:already_connected, node}} ->
+        socket =
+          case Connections.find_node(Atom.to_string(node)) do
+            %{node: existing} ->
+              socket
+              |> then(&if(navigate, do: to_node(&1, existing), else: &1))
+              |> update(notice: "#{existing} is already connected, so it is selected.")
+
+            nil ->
+              update(socket, error: "#{node} is already connected.")
+          end
+
+        update(socket, connecting: nil)
+
+      {:error, reason} ->
+        update(socket,
+          error: Format.error(reason),
+          connecting: nil,
+          kube_namespace: ctx.namespace,
+          kube_pod: ctx.pod,
+          kube_container: ctx.container,
+          kube_binary: ctx.binary
+        )
     end
   end
 

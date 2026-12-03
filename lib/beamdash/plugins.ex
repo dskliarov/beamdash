@@ -201,6 +201,7 @@ defmodule Beamdash.Plugins do
           main: Beamdash.Plugin.main_page(entry.plugin),
           mcp_tools: Map.get(entry.plugin, :mcp_tools, []),
           collectors: Map.get(entry.plugin, :collectors, []),
+          bench_drivers: Map.get(entry.plugin, :bench_drivers, []),
           supports: for({supported, _req} <- entry.supports, do: supported)
         }
       end
