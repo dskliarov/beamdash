@@ -908,6 +908,30 @@ defmodule Beamdash.PluginsTest do
       refute msg =~ "is being rebuilt"
     end
 
+    test "a crashed upgrade removes its temp folder and frees the plugin", %{
+      base: base,
+      dir: dir
+    } do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}"}|)
+      test = self()
+
+      holder =
+        spawn(fn ->
+          send(test, {:held, GenServer.call(server, {:upgrade_info, :hello_plugin})})
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:held, {:ok, _entry, _dir, tmp}}
+      File.mkdir_p!(tmp)
+      Process.exit(holder, :kill)
+
+      eventually(fn -> not File.exists?(tmp) end)
+      assert :up_to_date = Plugins.upgrade(server, :hello_plugin)
+    end
+
     test "a pinned ref is refused", %{base: base, dir: dir} do
       Application.put_env(:beamdash, :plugins_allow_local_git, true)
       repo = make_repo(base)
