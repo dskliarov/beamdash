@@ -865,6 +865,19 @@ defmodule Beamdash.PluginsTest do
       assert :up_to_date = Plugins.upgrade(server, :hello_plugin)
     end
 
+    test "a fetch that fails frees the plugin for the next upgrade", %{base: base, dir: dir} do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}"}|)
+      File.rm_rf!(repo)
+
+      assert {:error, _} = Plugins.upgrade(server, :hello_plugin)
+      refute match?(%{status: :building}, entry(server, :hello_plugin))
+      assert {:error, msg} = Plugins.upgrade(server, :hello_plugin)
+      refute msg =~ "is being rebuilt"
+    end
+
     test "a pinned ref is refused", %{base: base, dir: dir} do
       Application.put_env(:beamdash, :plugins_allow_local_git, true)
       repo = make_repo(base)

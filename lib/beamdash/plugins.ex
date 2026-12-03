@@ -644,10 +644,7 @@ defmodule Beamdash.Plugins do
 
   defp upgrade_commit(state, _app, :up_to_date), do: {:reply, :up_to_date, state}
 
-  defp upgrade_commit(state, app, {:error, _} = error) do
-    abort_rebuild(state, app)
-    {:reply, error, state}
-  end
+  defp upgrade_commit(state, _app, {:error, _} = error), do: {:reply, error, state}
 
   defp upgrade_commit(state, app, {:ok, built}) do
     case find(state, app) do
