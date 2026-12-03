@@ -385,6 +385,7 @@ defmodule BeamdashWeb.CompareLive do
   defp app_label(nil), do: "Unknown application"
   defp app_label({:direct, name}), do: name
   defp app_label({:kubectl, repository}), do: repository
+  defp app_label({:docker, repository}), do: repository
 
   defp sort_aria({col, :asc}, col), do: "ascending"
   defp sort_aria({col, :desc}, col), do: "descending"

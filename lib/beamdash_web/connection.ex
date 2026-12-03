@@ -26,6 +26,11 @@ defmodule BeamdashWeb.Connection do
   while it runs. `@conn.connecting_others` maps the server of each other
   connection that is connecting to its step, one bar line each.
 
+  The Docker method lists the local containers that run a distributed BEAM
+  (`Beamdash.Docker.list_nodes/1`, in the background, into
+  `@conn.docker_nodes`) and connects to the one picked, reading its node
+  name and cookie off the container, so there is nothing to type.
+
   The bar lists the saved connections (`Beamdash.LastConnection`, kept across
   restarts). Clicking one connects it, and each can be deleted. The form
   starts with the first saved node and cookie; a node typed in this session
@@ -34,7 +39,7 @@ defmodule BeamdashWeb.Connection do
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1, push_navigate: 2, redirect: 2]
 
-  alias Beamdash.{Connections, Format, Kubectl, LastConnection, Settings, Target}
+  alias Beamdash.{Connections, Docker, Format, Kubectl, LastConnection, Settings, Target}
 
   @refresh_ms 2_000
   @last_node {__MODULE__, :last_node}
@@ -93,6 +98,11 @@ defmodule BeamdashWeb.Connection do
             if(status == :connected,
               do: kube_target(Target.source(server), clusters.kube_clusters)
             ),
+          docker_target: if(status == :connected, do: docker_target(Target.source(server))),
+          docker_nodes: nil,
+          docker_container: "",
+          docker_listing: false,
+          docker_ref: nil,
           kube_restore_ref: nil,
           kube_containers: nil,
           kube_container: nil,
@@ -118,6 +128,9 @@ defmodule BeamdashWeb.Connection do
 
       if socket.assigns.conn.method == :kubectl and status != :connected,
         do: send(self(), :beamdash_restore_saved_kube)
+
+      if socket.assigns.conn.method == :docker and status != :connected,
+        do: send(self(), :beamdash_list_docker)
     end
 
     # A page opened or refreshed with no connection goes to the root. The root and Settings
@@ -184,7 +197,11 @@ defmodule BeamdashWeb.Connection do
   end
 
   def handle_event("toggle_panel", _params, socket) do
-    {:halt, update(socket, panel: not socket.assigns.conn[:panel])}
+    socket = update(socket, panel: not socket.assigns.conn[:panel])
+
+    if socket.assigns.conn.panel and socket.assigns.conn[:method] == :docker,
+      do: {:halt, list_docker(socket)},
+      else: {:halt, socket}
   end
 
   def handle_event("toggle_only_selected", _params, socket) do
@@ -199,6 +216,7 @@ defmodule BeamdashWeb.Connection do
     case method do
       "direct" -> {:halt, select_conn_method(socket, :direct)}
       "kubectl" -> {:halt, select_conn_method(socket, :kubectl)}
+      "docker" -> {:halt, select_conn_method(socket, :docker)}
       "saved" -> {:halt, select_conn_method(socket, :saved)}
       _ -> {:halt, socket}
     end
@@ -481,6 +499,24 @@ defmodule BeamdashWeb.Connection do
     end
   end
 
+  def handle_event("list_docker", _params, socket), do: {:halt, list_docker(socket)}
+
+  def handle_event("select_docker_container", %{"container" => container}, socket) do
+    if listed_container?(socket, container),
+      do: {:halt, update(socket, docker_container: container)},
+      else: {:halt, socket}
+  end
+
+  # Only a container the last listing found is connected to: the name comes
+  # from the browser, and it ends up in a docker command line.
+  def handle_event("connect_docker", %{"container" => container}, socket) do
+    if socket.assigns.conn.connecting || not listed_container?(socket, container) do
+      {:halt, socket}
+    else
+      {:halt, start_docker_connect(socket, container)}
+    end
+  end
+
   def handle_event("forget_saved", %{"id" => id}, socket) do
     LastConnection.delete(id)
     {:halt, update(socket, saved: LastConnection.list())}
@@ -490,6 +526,11 @@ defmodule BeamdashWeb.Connection do
     case Enum.find(socket.assigns.conn.saved, &(&1["id"] == id)) do
       %{"kind" => "node"} = entry ->
         handle_event("connect", %{"node" => entry["node"], "cookie" => entry["cookie"]}, socket)
+
+      %{"kind" => "docker"} = entry ->
+        if socket.assigns.conn.connecting,
+          do: {:halt, socket},
+          else: {:halt, start_docker_connect(socket, entry["container"])}
 
       %{} = entry ->
         {:halt, connect_saved_kube(socket, entry)}
@@ -546,6 +587,61 @@ defmodule BeamdashWeb.Connection do
       do: {:halt, restore_saved_kube(socket)}
 
   def handle_info(:beamdash_restore_saved_kube, socket), do: {:halt, socket}
+
+  def handle_info(:beamdash_list_docker, socket), do: {:halt, list_docker(socket)}
+
+  def handle_info({:beamdash_docker_listed, ref, result}, socket) do
+    if socket.assigns.conn.docker_ref == ref do
+      case result do
+        {:ok, nodes} ->
+          names = Enum.map(nodes, & &1.container)
+          picked = socket.assigns.conn[:docker_container]
+
+          {:halt,
+           update(socket,
+             docker_nodes: nodes,
+             docker_container: if(picked in names, do: picked, else: List.first(names) || ""),
+             docker_listing: false,
+             docker_ref: nil
+           )}
+
+        {:error, reason} ->
+          {:halt,
+           update(socket,
+             docker_nodes: [],
+             docker_listing: false,
+             docker_ref: nil,
+             error: Format.error(reason)
+           )}
+      end
+    else
+      {:halt, socket}
+    end
+  end
+
+  def handle_info({:beamdash_docker_connected, ctx, result}, socket) do
+    if match?({:error, _}, result), do: Connections.discard(ctx.server)
+
+    case result do
+      {:error, :cancelled} ->
+        {:halt, update(socket, connecting: nil)}
+
+      {:ok, info} ->
+        save_docker_connection(ctx.container, info)
+        Connections.broadcast()
+
+        {:halt,
+         socket
+         |> update(error: nil, connecting: nil, saved: LastConnection.list())
+         |> to_system(info.node)}
+
+      {:error, {:already_connected, node}} ->
+        {:halt, socket |> already_connected(node) |> update(connecting: nil)}
+
+      {:error, reason} ->
+        {:halt, update(socket, error: Format.error(reason), connecting: nil)}
+    end
+  end
 
   def handle_info(:beamdash_conn_tick, socket) do
     Process.send_after(self(), :beamdash_conn_tick, @refresh_ms)
@@ -754,7 +850,7 @@ defmodule BeamdashWeb.Connection do
         {:error,
          "The checked connections run different applications. Connect each one on its own."}
 
-      length(entries) > 1 and identity == {:kubectl, ""} ->
+      length(entries) > 1 and identity in [{:kubectl, ""}, {:docker, ""}] ->
         {:error, "A saved connection of unknown application is connected on its own."}
 
       true ->
@@ -820,14 +916,24 @@ defmodule BeamdashWeb.Connection do
       {:error, {:connect_failed, reason}}
   end
 
+  defp connect_batch_entry(%{"kind" => "docker"} = entry, server) do
+    Target.connect_via_docker(entry["container"], server)
+  catch
+    :exit, reason ->
+      abandon_connect(server)
+      {:error, {:connect_failed, reason}}
+  end
+
   defp connect_batch_entry(entry, server), do: Target.connect_saved_kubectl(entry, server)
 
   defp batch_identity(%{"kind" => "node", "node" => node}),
     do: {:direct, Connections.node_app(node)}
 
+  defp batch_identity(%{"kind" => "docker"} = entry), do: {:docker, entry["app"] || ""}
   defp batch_identity(entry), do: {:kubectl, entry["app"] || ""}
 
   defp batch_label(%{"kind" => "node", "node" => node}), do: node
+  defp batch_label(%{"kind" => "docker"} = entry), do: entry["container"]
   defp batch_label(entry), do: entry["pod"]
 
   defp save_batch_entry(%{"kind" => "node"} = entry, _server, _info) do
@@ -836,6 +942,10 @@ defmodule BeamdashWeb.Connection do
       "node" => entry["node"],
       "cookie" => entry["cookie"] || ""
     })
+  end
+
+  defp save_batch_entry(%{"kind" => "docker"} = entry, _server, info) do
+    save_docker_connection(entry["container"], Map.put(info, :identity, batch_identity(entry)))
   end
 
   # connect_batch_entry sets no identity on the result, so it is built from the entry
@@ -888,6 +998,7 @@ defmodule BeamdashWeb.Connection do
         if(status == :connected,
           do: kube_target(Target.source(server), conn.kube_clusters)
         ),
+      docker_target: if(status == :connected, do: docker_target(Target.source(server))),
       reconnecting: if(status == :connected, do: nil, else: Target.reconnecting(server))
     )
   end
@@ -921,13 +1032,17 @@ defmodule BeamdashWeb.Connection do
 
   defp listed(clusters) do
     for entry <- Connections.list() do
-      kube =
-        if entry.status == :connected,
-          do: kube_target(Target.source(entry.server), clusters)
+      source = if entry.status == :connected, do: Target.source(entry.server)
 
-      Map.put(entry, :kube_target, kube)
+      entry
+      |> Map.put(:kube_target, kube_target(source, clusters))
+      |> Map.put(:docker_target, docker_target(source))
     end
   end
+
+  @doc false
+  def docker_target({:docker, %{container: container}}), do: %{container: container}
+  def docker_target(_source), do: nil
 
   @doc false
   def kube_target({:kubectl, %{kubeconfig: kubeconfig, namespace: namespace, pod: pod}}, clusters)
@@ -1034,9 +1149,75 @@ defmodule BeamdashWeb.Connection do
         do: update(socket, kube_restore_ref: nil, kube_pods_listing: false, kube_progress: nil),
         else: socket
 
-    if method == :kubectl and switched?,
-      do: restore_saved_kube(socket),
-      else: socket
+    cond do
+      method == :kubectl and switched? -> restore_saved_kube(socket)
+      method == :docker and switched? -> list_docker(socket)
+      true -> socket
+    end
+  end
+
+  # `docker ps` plus one `docker top` per running container, in a task: it
+  # is quick locally, but a stuck Docker daemon must not freeze the bar. The
+  # result comes back as `{:beamdash_docker_listed, ref, result}`, and only
+  # the latest listing's is used.
+  defp list_docker(socket) do
+    ref = make_ref()
+    pid = self()
+
+    {:ok, _} =
+      Task.start(fn -> send(pid, {:beamdash_docker_listed, ref, Docker.list_nodes()}) end)
+
+    update(socket, docker_ref: ref, docker_listing: true)
+  end
+
+  defp listed_container?(socket, container),
+    do: Enum.any?(socket.assigns.conn.docker_nodes || [], &(&1.container == container))
+
+  defp start_docker_connect(socket, container) do
+    ctx = %{container: container, server: Connections.target_for_connect()}
+    pid = self()
+
+    {:ok, _} =
+      Task.start(fn -> send(pid, {:beamdash_docker_connected, ctx, connect_docker(ctx)}) end)
+
+    socket
+    |> update(error: nil, docker_container: container)
+    |> put_progress(:connecting, progress_step("Connecting…", nil))
+  end
+
+  defp connect_docker(ctx) do
+    with {:ok, image} <- Docker.image(ctx.container) do
+      connect_as({:docker, Docker.image_repository(image)}, ctx.container, ctx.server, fn ->
+        Target.connect_via_docker(ctx.container, ctx.server)
+      end)
+    end
+  catch
+    :exit, reason ->
+      abandon_connect(ctx.server)
+      {:error, {:connect_failed, reason}}
+  end
+
+  # No cookie is kept for a Docker connection: it is read off the container
+  # again on each connect (see Beamdash.LastConnection).
+  defp save_docker_connection(container, %{node: node, identity: {_kind, app}}) do
+    LastConnection.put(%{
+      "kind" => "docker",
+      "node" => Atom.to_string(node),
+      "app" => app,
+      "container" => container
+    })
+  end
+
+  defp already_connected(socket, node) do
+    case Connections.find_node(Atom.to_string(node)) do
+      %{node: existing} ->
+        socket
+        |> to_node(existing)
+        |> update(notice: "#{existing} is already connected, so it is selected.")
+
+      nil ->
+        update(socket, error: "#{node} is already connected.")
+    end
   end
 
   # From the cache when kubectl answered in the last minute (another

@@ -80,6 +80,7 @@ defmodule Beamdash.Settings do
         method =
           case read()["connection_method"] do
             "kubectl" -> :kubectl
+            "docker" -> :docker
             "saved" -> :saved
             _ -> :direct
           end
@@ -92,7 +93,7 @@ defmodule Beamdash.Settings do
     end
   end
 
-  def put_connection_method(method) when method in [:direct, :kubectl, :saved] do
+  def put_connection_method(method) when method in [:direct, :kubectl, :docker, :saved] do
     :persistent_term.put(@connection_method_key, method)
     save("connection_method", Atom.to_string(method))
   end

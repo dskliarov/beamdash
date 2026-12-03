@@ -16,6 +16,7 @@ defmodule Beamdash.Connections do
   alias Beamdash.{
     AnomalyMonitor,
     Crashes,
+    Docker,
     Kubectl,
     Logs,
     Profiler,
@@ -63,7 +64,8 @@ defmodule Beamdash.Connections do
 
   @doc """
   The application the connected connections run, `{:direct, name}` or
-  `{:kubectl, repository}`, from the first connected one that has one. `nil`
+  `{:kubectl, repository}` or `{:docker, repository}`, from the first
+  connected one that has one. `nil`
   when nothing is connected.
   """
   def app, do: Enum.find_value(connected(), & &1.identity)
@@ -83,7 +85,8 @@ defmodule Beamdash.Connections do
 
   @doc """
   `:ok` when a connection with `identity` (`{:direct, name}` or
-  `{:kubectl, repository}`, shown as `label`) may be added. With multiple
+  `{:kubectl, repository}` or `{:docker, repository}`, shown as `label`) may
+  be added. With multiple
   connections off a connect replaces the current one, so it always may.
   """
   def check_application(identity, label) do
@@ -180,6 +183,13 @@ defmodule Beamdash.Connections do
            fn ->
              Target.connect_via_kubectl(kubeconfig, namespace, pod, container, binary, server)
            end}
+        end
+
+      :docker ->
+        with {:ok, container} <- Docker.find_container(node),
+             {:ok, image} <- Docker.image(container) do
+          {:ok, {:docker, Docker.image_repository(image)},
+           fn -> Target.connect_via_docker(container, server) end}
         end
 
       {:error, _reason} = error ->
