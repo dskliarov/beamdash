@@ -56,6 +56,8 @@ defmodule Beamdash.Plugins do
             installing: nil,
             # app => {caller pid, monitor ref} of the rebuild running
             rebuilding: %{},
+            # app => temp folder of the upgrade running
+            upgrade_tmp: %{},
             # %{ref, pid} of the startup build task, while it runs
             startup: nil
 
@@ -136,6 +138,23 @@ defmodule Beamdash.Plugins do
     with {:ok, entry, install_dir} <- GenServer.call(server, {:rebuild_info, app}) do
       result = guarded(fn -> build_new(entry, install_dir) end)
       GenServer.call(server, {:rebuild_commit, entry.app, result}, 30_000)
+    end
+  end
+
+  @doc """
+  Upgrades a Git or Hex plugin, like `mix deps.update`: a Hex plugin to the
+  highest release its requirement allows, a Git plugin with `tag:` to the
+  newest version tag (its saved spec changes to that tag), and a Git plugin
+  on a branch or the default branch to the branch's newest commit. Returns
+  `{:upgraded, from, to}` (the versions or commits), `:up_to_date`, or
+  `{:error, message}`. The new code is compiled before anything is replaced;
+  on failure the installed plugin is left as it was. A path plugin is
+  rebuilt with `rebuild/2`, and a plugin pinned with `ref:` is refused.
+  """
+  def upgrade(server \\ __MODULE__, app) do
+    with {:ok, entry, install_dir, tmp} <- GenServer.call(server, {:upgrade_info, app}) do
+      result = guarded(fn -> upgrade_build(entry, install_dir, tmp) end)
+      GenServer.call(server, {:upgrade_commit, entry.app, result}, 30_000)
     end
   end
 
@@ -312,22 +331,31 @@ defmodule Beamdash.Plugins do
   # Takes the rebuild slot of `app` for the caller, until it commits or exits.
   def handle_call({:rebuild_info, app}, {caller, _}, state) do
     case find(state, app) do
+      nil -> {:reply, {:error, "#{app} is not installed"}, state}
+      %{source: :path} = entry -> take_slot(state, entry, caller)
+      _ -> {:reply, {:error, "only path plugins can be rebuilt"}, state}
+    end
+  end
+
+  def handle_call({:upgrade_info, app}, {caller, _}, state) do
+    case find(state, app) do
       nil ->
         {:reply, {:error, "#{app} is not installed"}, state}
 
-      %{source: :path} = entry ->
-        case busy(state, entry.app) do
-          nil ->
-            mref = Process.monitor(caller)
-            state = put_in(state.rebuilding[entry.app], {caller, mref})
-            {:reply, {:ok, entry, install_dir(state, entry.app)}, state}
+      %{source: :path} ->
+        {:reply, {:error, "a path plugin is rebuilt, not upgraded"}, state}
 
-          msg ->
-            {:reply, {:error, msg}, state}
+      entry ->
+        case take_slot(state, entry, caller) do
+          {:reply, {:ok, entry, install_dir}, state} ->
+            tmp =
+              Path.join(Path.dirname(install_dir), ".tmp-#{System.unique_integer([:positive])}")
+
+            {:reply, {:ok, entry, install_dir, tmp}, put_in(state.upgrade_tmp[entry.app], tmp)}
+
+          reply ->
+            reply
         end
-
-      _ ->
-        {:reply, {:error, "only path plugins can be rebuilt"}, state}
     end
   end
 
@@ -335,12 +363,24 @@ defmodule Beamdash.Plugins do
     case state.rebuilding[app] do
       {^caller, mref} ->
         Process.demonitor(mref, [:flush])
-        state = %{state | rebuilding: Map.delete(state.rebuilding, app)}
-        rebuild_commit(state, app, result)
+        rebuild_commit(release(state, app), app, result)
 
       _ ->
         with {:ok, built} <- result, do: Build.safe_rm_rf(built.ebin_new)
         {:reply, {:error, "no rebuild of #{app} is running"}, state}
+    end
+  end
+
+  def handle_call({:upgrade_commit, app, result}, {caller, _}, state) do
+    case state.rebuilding[app] do
+      {^caller, mref} ->
+        Process.demonitor(mref, [:flush])
+        state = %{state | upgrade_tmp: Map.delete(state.upgrade_tmp, app)}
+        upgrade_commit(release(state, app), app, result)
+
+      _ ->
+        with {:ok, built} <- result, do: Build.safe_rm_rf(built.install_tmp)
+        {:reply, {:error, "no upgrade of #{app} is running"}, state}
     end
   end
 
@@ -420,7 +460,7 @@ defmodule Beamdash.Plugins do
       {app, _} ->
         Build.stop_compile(pid)
         abort_rebuild(state, app)
-        {:noreply, %{state | rebuilding: Map.delete(state.rebuilding, app)}}
+        {:noreply, release(drop_upgrade_tmp(state, app), app)}
 
       nil ->
         {:noreply, state}
@@ -544,6 +584,173 @@ defmodule Beamdash.Plugins do
       :ok -> :ok
       {:error, reason} -> {:error, "cannot move #{from} to #{to}: #{:file.format_error(reason)}"}
     end
+  end
+
+  defp take_slot(state, entry, caller) do
+    case busy(state, entry.app) do
+      nil ->
+        mref = Process.monitor(caller)
+        state = recompute(put_in(state.rebuilding[entry.app], {caller, mref}))
+        {:reply, {:ok, entry, install_dir(state, entry.app)}, state}
+
+      msg ->
+        {:reply, {:error, msg}, state}
+    end
+  end
+
+  ## Upgrade
+
+  # In the caller: fetch the newest version into a new folder in the plugins
+  # dir and compile it there, with the installed code set aside as a rebuild
+  # does. Nothing is replaced until upgrade_commit/3.
+  defp upgrade_build(entry, install_dir, tmp) do
+    case fetch_newest(entry, tmp) do
+      {:ok, %{spec_text: text, resolved: resolved}}
+      when text == entry.spec_text and resolved == entry.resolved ->
+        Build.safe_rm_rf(tmp)
+        :up_to_date
+
+      {:ok, fetched} ->
+        compile_upgrade(entry, install_dir, tmp, fetched)
+
+      {:error, _} = error ->
+        Build.safe_rm_rf(tmp)
+        error
+    end
+  end
+
+  defp fetch_newest(entry, tmp) do
+    with {:ok, spec} <- Spec.parse(entry.spec_text),
+         {:ok, spec} <- upgrade_target(spec),
+         {:ok, %{src: src, resolved: resolved}} <- Fetch.fetch(spec, tmp) do
+      {:ok, %{src: src, spec_text: Spec.to_string(spec), resolved: resolved}}
+    end
+  end
+
+  defp upgrade_target(%{ref: {:ref, ref}, app: app}),
+    do: {:error, "#{app} is pinned to #{ref}: change its spec to upgrade it"}
+
+  defp upgrade_target(%{source: :git, ref: {:tag, current}, url: url} = spec) do
+    with {:ok, tag} <- Fetch.latest_tag(url, current), do: {:ok, %{spec | ref: {:tag, tag}}}
+  end
+
+  defp upgrade_target(spec), do: {:ok, spec}
+
+  defp compile_upgrade(entry, install_dir, tmp, %{src: src} = fetched) do
+    ebin = Path.join(tmp, "ebin")
+
+    with {:ok, project} <- read_project(src, entry.app) do
+      :ok = Build.set_aside(entry.modules)
+
+      case build(src, ebin, entry.modules) do
+        {:ok, built} ->
+          {:ok,
+           Map.merge(built, %{
+             install_tmp: tmp,
+             supports: project.supports,
+             spec_text: fetched.spec_text,
+             resolved: fetched.resolved
+           })}
+
+        {:error, _} = error ->
+          Build.safe_rm_rf(tmp)
+          restore(entry.modules, Path.join(install_dir, "ebin"))
+          error
+      end
+    else
+      {:error, _} = error ->
+        Build.safe_rm_rf(tmp)
+        error
+    end
+  end
+
+  defp upgrade_commit(state, _app, :up_to_date), do: {:reply, :up_to_date, state}
+
+  defp upgrade_commit(state, _app, {:error, _} = error), do: {:reply, error, state}
+
+  defp upgrade_commit(state, app, {:ok, built}) do
+    case find(state, app) do
+      nil ->
+        Build.safe_rm_rf(built.install_tmp)
+        {:reply, {:error, "#{app} is not installed"}, state}
+
+      entry ->
+        case swap_install(entry, built, install_dir(state, app)) do
+          {:ok, upgraded} ->
+            state = put_in(state.plugins[app], upgraded)
+            broadcast(state, :changed)
+
+            case save(state) do
+              :ok ->
+                {:reply, {:upgraded, entry.resolved, upgraded.resolved}, recompute(state)}
+
+              {:error, msg} ->
+                {:reply, {:error, "#{app} is upgraded, but #{msg}"}, recompute(state)}
+            end
+
+          {:error, msg} ->
+            {:reply, {:error, msg}, state}
+
+          {:failed, msg, why} ->
+            entry = %{entry | failed: why, plugin: nil, modules: []}
+            state = put_in(state.plugins[app], entry)
+            with {:error, save_msg} <- save(state), do: Logger.warning("beamdash: #{save_msg}")
+            {:reply, {:error, msg}, recompute(state)}
+        end
+    end
+  end
+
+  # The whole folder (source and beams) moves together, so a crash between
+  # the two renames can't leave new source with old beams; tidy/1 finishes or
+  # undoes an interrupted swap at startup. On failure the old folder and its
+  # code come back.
+  defp swap_install(entry, built, install_dir) do
+    old_dir = install_dir <> ".old"
+    ebin = Path.join(install_dir, "ebin")
+
+    Build.unload(Enum.uniq(entry.modules ++ built.modules))
+    Build.safe_rm_rf(old_dir)
+
+    with :ok <- rename_if_exists(install_dir, old_dir),
+         :ok <- rename(built.install_tmp, install_dir),
+         :ok <- Build.load(built.modules, ebin) do
+      Build.safe_rm_rf(old_dir)
+
+      {:ok,
+       %{
+         entry
+         | spec_text: built.spec_text,
+           resolved: built.resolved,
+           plugin: built.plugin,
+           modules: built.modules,
+           supports: built.supports,
+           prefix: built.prefix,
+           failed: nil,
+           building: false,
+           build_error: nil
+       }}
+    else
+      {:error, msg} ->
+        Build.unload(built.modules)
+        undo_install(install_dir, old_dir, built.install_tmp)
+
+        case restore(entry.modules, ebin) do
+          :ok ->
+            {:error, msg}
+
+          {:error, why} ->
+            {:failed, msg, "#{msg}; the old version could not be loaded again: #{why}"}
+        end
+    end
+  end
+
+  defp undo_install(install_dir, old_dir, tmp) do
+    if File.dir?(old_dir) do
+      Build.safe_rm_rf(install_dir)
+      File.rename(old_dir, install_dir)
+    end
+
+    Build.safe_rm_rf(tmp)
   end
 
   ## Rebuild
@@ -710,12 +917,12 @@ defmodule Beamdash.Plugins do
   defp restore(modules, ebin) do
     stale = Enum.reject(modules, &current?(&1, ebin))
 
-    if stale != [] do
+    if stale == [] do
+      :ok
+    else
       Build.unload(stale)
       Build.load(stale, ebin)
     end
-
-    :ok
   end
 
   defp current?(module, ebin) do
@@ -778,6 +985,17 @@ defmodule Beamdash.Plugins do
     ebin = Path.join(install_dir, "ebin")
     ebin_old = Path.join(install_dir, "ebin.old")
     ebin_new = Path.join(install_dir, "ebin.new")
+    folder_old = install_dir <> ".old"
+
+    # an upgrade cut short: the old folder is dropped when the new one is complete, else it goes back
+    if File.dir?(folder_old) do
+      if File.dir?(Path.join(install_dir, "ebin")) do
+        Build.safe_rm_rf(folder_old)
+      else
+        Build.safe_rm_rf(install_dir)
+        File.rename(folder_old, install_dir)
+      end
+    end
 
     if not File.dir?(ebin) and File.dir?(ebin_old), do: File.rename(ebin_old, ebin)
     if File.exists?(ebin_new), do: Build.safe_rm_rf(ebin_new)
@@ -1053,6 +1271,15 @@ defmodule Beamdash.Plugins do
     %{state | refresh: Process.send_after(self(), {:refresh, node}, state.refresh_ms)}
   end
 
+  defp release(state, app),
+    do: recompute(%{state | rebuilding: Map.delete(state.rebuilding, app)})
+
+  defp drop_upgrade_tmp(state, app) do
+    {tmp, rest} = Map.pop(state.upgrade_tmp, app)
+    if tmp, do: Build.safe_rm_rf(tmp)
+    %{state | upgrade_tmp: rest}
+  end
+
   defp recompute(state) do
     statuses = Map.new(state.plugins, fn {app, entry} -> {app, status(entry, state)} end)
     if statuses != state.statuses, do: broadcast(state, :changed)
@@ -1060,6 +1287,10 @@ defmodule Beamdash.Plugins do
   end
 
   defp status(%{building: true}, _state), do: :building
+
+  defp status(%{app: app}, %{rebuilding: rebuilding}) when is_map_key(rebuilding, app),
+    do: :building
+
   defp status(%{failed: msg}, _state) when is_binary(msg), do: {:failed, msg}
   defp status(entry, state), do: Compat.status(entry.supports, state.running)
 

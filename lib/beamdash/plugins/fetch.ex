@@ -87,6 +87,49 @@ defmodule Beamdash.Plugins.Fetch do
   end
 
   @doc """
+  The newest version tag of the git repo at `url`: the highest semantic
+  version, with or without a leading "v". Pre-releases count only when
+  `current` is one. `current` itself when no tag is newer, and an error when
+  `current` is not a version or no tag is one.
+  """
+  @spec latest_tag(String.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def latest_tag(url, current) do
+    with {:ok, current_version} <- current_version(current),
+         {:ok, out} <- git(["ls-remote", "--tags", "--refs", "--", url], "ls-remote") do
+      allow_pre? = current_version.pre != []
+
+      candidates =
+        for line <- String.split(out, "\n", trim: true),
+            [_sha, "refs/tags/" <> tag] <- [String.split(line, "\t", parts: 2)],
+            {:ok, version} <- [semver(tag)],
+            allow_pre? or version.pre == [],
+            do: {version, tag}
+
+      case Enum.sort_by(candidates, &elem(&1, 0), Version) do
+        [] ->
+          {:error, "#{url} has no tag that is a version"}
+
+        sorted ->
+          {newest, tag} = List.last(sorted)
+          {:ok, if(Version.compare(newest, current_version) == :gt, do: tag, else: current)}
+      end
+    end
+  end
+
+  defp current_version(current) do
+    case semver(current) do
+      {:ok, version} ->
+        {:ok, version}
+
+      :error ->
+        {:error,
+         "#{current} is not a version tag, so a newer one cannot be told: set tag: to upgrade it"}
+    end
+  end
+
+  defp semver(tag), do: tag |> String.replace_prefix("v", "") |> Version.parse()
+
+  @doc """
   The folder of an installed git or Hex plugin: `<dest>/src`, or that folder's
   `sparse:` subfolder.
   """
@@ -216,7 +259,7 @@ defmodule Beamdash.Plugins.Fetch do
           {:error, "could not read the releases of #{package} from mix hex.info"}
 
         listed ->
-          matching = Enum.filter(listed, &Version.match?(&1, req))
+          matching = Enum.filter(listed, &Version.match?(&1, req, allow_pre: false))
 
           case Enum.sort(matching, Version) do
             [] ->

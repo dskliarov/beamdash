@@ -254,7 +254,7 @@ defmodule Beamdash.PluginsUiTest do
       ref = make_ref()
 
       socket =
-        Phoenix.Component.assign(socket, :plugin_rebuilding, %{ref => "hello_plugin"})
+        Phoenix.Component.assign(socket, :plugin_rebuilding, %{ref => {:rebuild, "hello_plugin"}})
         |> info({:DOWN, ref, :process, self(), :killed})
 
       html = render(socket)
@@ -383,19 +383,37 @@ defmodule Beamdash.PluginsUiTest do
       assert row.("a_hex") =~ "hello_app ~&gt; 1.0"
       assert row.("a_hex") =~ "other_app"
       refute row.("a_hex") =~ "plugin_rebuild"
+      assert row.("a_hex") =~ ~s(phx-click="plugin_upgrade")
 
       assert row.("b_git") =~ ~s(plugin-badge-git)
       assert row.("b_git") =~ ">0123456<"
       assert row.("b_git") =~ "hello_app 2.0.0 running, needs ~&gt; 1.0"
       refute row.("b_git") =~ "plugin_rebuild"
+      assert row.("b_git") =~ ~s(phx-click="plugin_upgrade")
 
       assert row.("c_path") =~ "failed: boom &lt;here&gt;"
       assert row.("c_path") =~ ~s(phx-click="plugin_rebuild")
+      refute row.("c_path") =~ "plugin_upgrade"
       # no name without a loaded plugin: the app instead
       assert row.("c_path") =~ ~r/<strong[^>]*>\s*c_path\s*</
 
       assert row.("d_path") =~ "waiting for hello_app or other_app"
       assert row.("d_path") =~ "syntax error"
+
+      running =
+        render_component(&PluginsSettings.card/1,
+          plugins: plugins,
+          dir: "/plugins",
+          install: nil,
+          spec: "",
+          confirm_remove: nil,
+          rebuilding: %{make_ref() => {:upgrade, "a_hex"}},
+          notes: %{}
+        )
+
+      assert [upgrading] = Regex.run(~r/<li[^>]*id="plugin-a_hex".*?<\/li>/s, running)
+      assert upgrading =~ "Upgrading…"
+      assert upgrading =~ ~r/<button[^>]*disabled/
     end
   end
 

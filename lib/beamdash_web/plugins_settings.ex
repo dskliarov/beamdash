@@ -1,8 +1,8 @@
 defmodule BeamdashWeb.PluginsSettings do
   @moduledoc """
   The Plugins card of `BeamdashWeb.SettingsLive`: the installed plugins with
-  Remove (confirmed in the page) and, for path plugins, Rebuild, then the
-  form that adds one.
+  Remove (confirmed in the page), Upgrade (or, for path plugins, Rebuild),
+  then the form that adds one.
 
   `mount/2`, `handle_event/3`, `handle_info/2` and `refresh/1` work on the
   Settings socket; their assigns are prefixed `plugin`. The session key
@@ -98,26 +98,13 @@ defmodule BeamdashWeb.PluginsSettings do
      |> refresh()}
   end
 
-  # The compile runs in the caller (see Plugins.rebuild/2): a task, so the
-  # page keeps answering.
-  def handle_event("plugin_rebuild", %{"app" => app}, socket) do
-    if app in Map.values(socket.assigns.plugin_rebuilding) do
-      {:noreply, socket}
-    else
-      server = socket.assigns.plugins_server
+  # The work runs in a task (see Plugins.rebuild/2 and Plugins.upgrade/2), so
+  # the page keeps answering.
+  def handle_event("plugin_rebuild", %{"app" => app}, socket),
+    do: {:noreply, start_work(socket, :rebuild, app, &Plugins.rebuild/2)}
 
-      task =
-        Task.Supervisor.async_nolink(Beamdash.Plugins.TaskSup, fn ->
-          Plugins.rebuild(server, app)
-        end)
-
-      {:noreply,
-       assign(socket,
-         plugin_rebuilding: Map.put(socket.assigns.plugin_rebuilding, task.ref, app),
-         plugin_notes: Map.delete(socket.assigns.plugin_notes, app)
-       )}
-    end
-  end
+  def handle_event("plugin_upgrade", %{"app" => app}, socket),
+    do: {:noreply, start_work(socket, :upgrade, app, &Plugins.upgrade/2)}
 
   def handle_info({:beamdash_plugins, {:install, ref, step}}, socket) do
     case socket.assigns.plugin_install do
@@ -153,23 +140,17 @@ defmodule BeamdashWeb.PluginsSettings do
     end
   end
 
-  # a rebuild's result
   def handle_info({ref, result}, socket) when is_reference(ref) do
     case Map.pop(socket.assigns.plugin_rebuilding, ref) do
       {nil, _} ->
         {:noreply, socket}
 
-      {app, rebuilding} ->
+      {{action, app}, rebuilding} ->
         Process.demonitor(ref, [:flush])
         socket = refresh(socket)
+        label = name(find(socket.assigns.plugins, app)) || app
 
-        note =
-          case result do
-            :ok -> {:ok, "Rebuilt #{name(find(socket.assigns.plugins, app)) || app}"}
-            {:error, msg} -> {:error, msg}
-          end
-
-        {:noreply, rebuilt(socket, rebuilding, app, note)}
+        {:noreply, rebuilt(socket, rebuilding, app, note(action, result, label))}
     end
   end
 
@@ -178,8 +159,8 @@ defmodule BeamdashWeb.PluginsSettings do
       {nil, _} ->
         {:noreply, socket}
 
-      {app, rebuilding} ->
-        note = {:error, "the rebuild crashed: #{inspect(reason)}"}
+      {{action, app}, rebuilding} ->
+        note = {:error, "the #{action} crashed: #{inspect(reason)}"}
         {:noreply, socket |> refresh() |> rebuilt(rebuilding, app, note)}
     end
   end
@@ -189,12 +170,37 @@ defmodule BeamdashWeb.PluginsSettings do
   defp install(socket, install, text),
     do: assign(socket, plugin_install: install, plugin_spec: text, plugin_notice: nil)
 
+  defp start_work(socket, action, app, fun) do
+    if Enum.any?(socket.assigns.plugin_rebuilding, fn {_, {_, busy}} -> busy == app end) do
+      socket
+    else
+      server = socket.assigns.plugins_server
+      task = Task.Supervisor.async_nolink(Beamdash.Plugins.TaskSup, fn -> fun.(server, app) end)
+
+      assign(socket,
+        plugin_rebuilding: Map.put(socket.assigns.plugin_rebuilding, task.ref, {action, app}),
+        plugin_notes: Map.delete(socket.assigns.plugin_notes, app)
+      )
+    end
+  end
+
   defp rebuilt(socket, rebuilding, app, note) do
     assign(socket,
       plugin_rebuilding: rebuilding,
       plugin_notes: Map.put(socket.assigns.plugin_notes, app, note)
     )
   end
+
+  defp note(:rebuild, :ok, label), do: {:ok, "Rebuilt #{label}"}
+
+  defp note(:upgrade, {:upgraded, from, to}, label),
+    do: {:ok, "Upgraded #{label}: #{short(from)} → #{short(to)}"}
+
+  defp note(:upgrade, :up_to_date, label), do: {:ok, "#{label} is up to date"}
+  defp note(_action, {:error, msg}, _label), do: {:error, msg}
+  defp note(action, other, _label), do: {:error, "the #{action} returned #{inspect(other)}"}
+
+  defp short(rev), do: String.slice(to_string(rev), 0, 7)
 
   defp find(plugins, app), do: Enum.find(plugins, &(to_string(&1.app) == to_string(app)))
 
@@ -216,7 +222,11 @@ defmodule BeamdashWeb.PluginsSettings do
   attr :spec, :string, default: "", doc: "the text in the Add field"
   attr :install, :map, default: nil, doc: "%{ref, step, result} of the last install"
   attr :confirm_remove, :string, default: nil, doc: "the app whose Remove asks to confirm"
-  attr :rebuilding, :map, default: %{}, doc: "task ref => app of the rebuilds running"
+
+  attr :rebuilding, :map,
+    default: %{},
+    doc: "task ref => {:rebuild | :upgrade, app} of the work running"
+
   attr :notes, :map, default: %{}, doc: "app => {:ok | :error, message} under its row"
   attr :notice, :any, default: nil, doc: "{:ok | :error, message} above the list"
 
@@ -224,7 +234,8 @@ defmodule BeamdashWeb.PluginsSettings do
     assigns =
       assign(assigns,
         examples: @examples,
-        rebuilding_apps: Map.values(assigns.rebuilding),
+        running:
+          Map.new(assigns.rebuilding, fn {_ref, {action, app}} -> {to_string(app), action} end),
         installing: match?(%{result: nil}, assigns.install)
       )
 
@@ -308,9 +319,19 @@ defmodule BeamdashWeb.PluginsSettings do
               class="secondary"
               phx-click="plugin_rebuild"
               phx-value-app={p.app}
-              disabled={to_string(p.app) in @rebuilding_apps}
+              disabled={Map.has_key?(@running, to_string(p.app))}
             >
-              {if to_string(p.app) in @rebuilding_apps, do: "Rebuilding…", else: "Rebuild"}
+              {if @running[to_string(p.app)] == :rebuild, do: "Rebuilding…", else: "Rebuild"}
+            </button>
+            <button
+              :if={p.source != :path}
+              type="button"
+              class="secondary"
+              phx-click="plugin_upgrade"
+              phx-value-app={p.app}
+              disabled={Map.has_key?(@running, to_string(p.app))}
+            >
+              {if @running[to_string(p.app)] == :upgrade, do: "Upgrading…", else: "Upgrade"}
             </button>
             <button type="button" class="secondary" phx-click="plugin_remove" phx-value-app={p.app}>
               Remove

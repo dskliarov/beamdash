@@ -219,6 +219,27 @@ defmodule Beamdash.PluginsTest do
     pid
   end
 
+  # A stand-in for `mix hex.info` and `mix hex.package fetch`. The releases Hex
+  # lists are read from `releases` on each call; a fetched 0.2.0 says "Howdy".
+  defp fake_hex(releases) do
+    fn
+      ["hex.info", _package], _cwd ->
+        listed = releases |> File.read!() |> String.split("\n", trim: true)
+        {"Recent releases:\n" <> Enum.map_join(listed, &"  #{&1} (2026-01-01)\n") <> "\n", 0}
+
+      ["hex.package", "fetch", _package, version, "--unpack", "--output", out], _cwd ->
+        File.mkdir_p!(out)
+        File.cp_r!(@fixture, out)
+
+        if version == "0.2.0" do
+          live = Path.join(out, "lib/hello_plugin/hello_live.ex")
+          File.write!(live, String.replace(File.read!(live), "Hello from", "Howdy from"))
+        end
+
+        {"", 0}
+    end
+  end
+
   # A plugins dir whose plugins.json can't be written: its temp file is a folder.
   defp break_save(dir), do: File.mkdir_p!(Path.join(dir, "plugins.json.tmp"))
 
@@ -754,6 +775,257 @@ defmodule Beamdash.PluginsTest do
     end
   end
 
+  describe "upgrade" do
+    test "a git tag: moves to the newest version tag, the spec follows, and it survives a restart",
+         %{base: base, dir: dir} do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}", tag: "0.1.0"}|)
+      old = entry(server, :hello_plugin).resolved
+
+      live = Path.join(repo, "lib/hello_plugin/hello_live.ex")
+      File.write!(live, String.replace(File.read!(live), "Hello from", "Howdy from"))
+      git!(repo, ["commit", "-q", "-am", "howdy"])
+      git!(repo, ["tag", "0.2.0"])
+      git!(repo, ["tag", "0.3.0-rc.1"])
+      new = String.trim(git!(repo, ["rev-parse", "HEAD"]))
+
+      assert {:upgraded, ^old, ^new} = Plugins.upgrade(server, :hello_plugin)
+      assert render_hello() =~ "Howdy from"
+      assert %{spec_text: spec} = entry(server, :hello_plugin)
+      assert spec =~ ~s|tag: "0.2.0"|
+      assert :up_to_date = Plugins.upgrade(server, :hello_plugin)
+
+      stop!(server)
+      server = start_plugins(dir)
+      assert %{resolved: ^new} = entry(server, :hello_plugin)
+    end
+
+    test "a git tag: that is not a version is refused", %{base: base, dir: dir} do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      git!(repo, ["tag", "release-1"])
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}", tag: "release-1"}|)
+
+      assert {:error, msg} = Plugins.upgrade(server, :hello_plugin)
+      assert msg =~ "not a version tag"
+      assert %{spec_text: spec} = entry(server, :hello_plugin)
+      assert spec =~ ~s|tag: "release-1"|
+    end
+
+    test "a git tag: with no newer version tag is up to date", %{base: base, dir: dir} do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}", tag: "0.1.0"}|)
+      git!(repo, ["tag", "0.0.9"])
+
+      assert :up_to_date = Plugins.upgrade(server, :hello_plugin)
+      assert %{spec_text: spec} = entry(server, :hello_plugin)
+      assert spec =~ ~s|tag: "0.1.0"|
+    end
+
+    test "a git branch: moves to the newest commit", %{base: base, dir: dir} do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}"}|)
+      before = entry(server, :hello_plugin).spec_text
+      old = entry(server, :hello_plugin).resolved
+
+      live = Path.join(repo, "lib/hello_plugin/hello_live.ex")
+      File.write!(live, String.replace(File.read!(live), "Hello from", "Howdy from"))
+      git!(repo, ["commit", "-q", "-am", "howdy"])
+      new = String.trim(git!(repo, ["rev-parse", "HEAD"]))
+
+      assert {:upgraded, ^old, ^new} = Plugins.upgrade(server, :hello_plugin)
+      assert render_hello() =~ "Howdy from"
+      assert %{spec_text: ^before} = entry(server, :hello_plugin)
+    end
+
+    test "a hex plugin: moves to the highest release its requirement allows", %{
+      base: base,
+      dir: dir
+    } do
+      releases = Path.join(base, "releases")
+      File.write!(releases, "0.1.0\n")
+      Application.put_env(:beamdash, :plugins_hex_cmd, fake_hex(releases))
+      on_exit(fn -> Application.delete_env(:beamdash, :plugins_hex_cmd) end)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, "~> 0.1"}|)
+      assert %{resolved: "0.1.0"} = entry(server, :hello_plugin)
+
+      File.write!(releases, "0.1.0\n0.2.0\n0.3.0-rc.1\n")
+
+      assert {:upgraded, "0.1.0", "0.2.0"} = Plugins.upgrade(server, :hello_plugin)
+      assert render_hello() =~ "Howdy from"
+      assert %{resolved: "0.2.0"} = entry(server, :hello_plugin)
+      assert :up_to_date = Plugins.upgrade(server, :hello_plugin)
+    end
+
+    test "an exact pre-release requirement still installs that release", %{
+      base: base,
+      dir: dir
+    } do
+      releases = Path.join(base, "releases")
+      File.write!(releases, "0.2.0\n0.3.0-rc.1\n")
+      Application.put_env(:beamdash, :plugins_hex_cmd, fake_hex(releases))
+      on_exit(fn -> Application.delete_env(:beamdash, :plugins_hex_cmd) end)
+      server = start_plugins(dir)
+
+      install!(server, ~s|{:hello_plugin, "== 0.3.0-rc.1"}|)
+      assert %{resolved: "0.3.0-rc.1"} = entry(server, :hello_plugin)
+    end
+
+    test "a git tag: picks the newest version tag whether or not it has a v", %{
+      base: base,
+      dir: dir
+    } do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}", tag: "0.1.0"}|)
+      git!(repo, ["tag", "0.1.5"])
+      git!(repo, ["tag", "v0.2.0"])
+
+      assert {:upgraded, _, _} = Plugins.upgrade(server, :hello_plugin)
+      assert %{spec_text: spec} = entry(server, :hello_plugin)
+      assert spec =~ ~s|tag: "v0.2.0"|
+    end
+
+    test "a fetch that fails frees the plugin for the next upgrade", %{base: base, dir: dir} do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}"}|)
+      File.rm_rf!(repo)
+
+      assert {:error, _} = Plugins.upgrade(server, :hello_plugin)
+      refute match?(%{status: :building}, entry(server, :hello_plugin))
+      assert {:error, msg} = Plugins.upgrade(server, :hello_plugin)
+      refute msg =~ "is being rebuilt"
+    end
+
+    test "a crashed upgrade removes its temp folder and frees the plugin", %{
+      base: base,
+      dir: dir
+    } do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}"}|)
+      test = self()
+
+      holder =
+        spawn(fn ->
+          send(test, {:held, GenServer.call(server, {:upgrade_info, :hello_plugin})})
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:held, {:ok, _entry, _dir, tmp}}
+      File.mkdir_p!(tmp)
+      Process.exit(holder, :kill)
+
+      eventually(fn -> not File.exists?(tmp) end)
+      assert :up_to_date = Plugins.upgrade(server, :hello_plugin)
+    end
+
+    test "a pinned ref is refused", %{base: base, dir: dir} do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      sha = String.trim(git!(repo, ["rev-parse", "HEAD"]))
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}", ref: "#{sha}"}|)
+
+      assert {:error, msg} = Plugins.upgrade(server, :hello_plugin)
+      assert msg =~ "pinned to #{sha}"
+    end
+
+    test "a path plugin is rebuilt, not upgraded", %{base: base, dir: dir} do
+      src = copy_fixture(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, path: "#{src}"}|)
+
+      assert {:error, "a path plugin is rebuilt, not upgraded"} =
+               Plugins.upgrade(server, :hello_plugin)
+    end
+
+    test "a new tag that doesn't compile keeps the old code and leaves no temp folder", %{
+      base: base,
+      dir: dir
+    } do
+      Application.put_env(:beamdash, :plugins_allow_local_git, true)
+      repo = make_repo(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, git: "#{repo}", tag: "0.1.0"}|)
+
+      live = Path.join(repo, "lib/hello_plugin/hello_live.ex")
+      File.write!(live, File.read!(live) <> "\ndefmodule Broken do\n")
+      git!(repo, ["commit", "-q", "-am", "broken"])
+      git!(repo, ["tag", "0.2.0"])
+
+      assert {:error, msg} = Plugins.upgrade(server, :hello_plugin)
+      assert msg =~ "hello_live.ex"
+      assert render_hello() =~ "Hello from"
+      assert %{spec_text: spec} = entry(server, :hello_plugin)
+      assert spec =~ ~s|tag: "0.1.0"|
+      refute Enum.any?(File.ls!(dir), &String.starts_with?(&1, ".tmp"))
+      refute File.exists?(Path.join(dir, "hello_plugin.old"))
+    end
+
+    test "a swap cut short after the new folder is in place: the old folder is dropped", %{
+      base: base,
+      dir: dir
+    } do
+      src = copy_fixture(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, path: "#{src}"}|)
+      stop!(server)
+      install_dir = Path.join(dir, "hello_plugin")
+      File.cp_r!(install_dir, install_dir <> ".old")
+
+      server = start_plugins(dir)
+      assert %{plugin: %{name: "Hello"}} = entry(server, :hello_plugin)
+      assert File.dir?(install_dir)
+      refute File.exists?(install_dir <> ".old")
+    end
+
+    test "a swap cut short before the new folder is in place: the old folder goes back", %{
+      base: base,
+      dir: dir
+    } do
+      src = copy_fixture(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, path: "#{src}"}|)
+      stop!(server)
+      install_dir = Path.join(dir, "hello_plugin")
+      File.rename!(install_dir, install_dir <> ".old")
+
+      server = start_plugins(dir)
+      assert %{plugin: %{name: "Hello"}} = entry(server, :hello_plugin)
+      assert File.dir?(install_dir)
+      refute File.exists?(install_dir <> ".old")
+    end
+
+    test "a swap undone part way: a new folder without its ebin is dropped, the old one goes back",
+         %{base: base, dir: dir} do
+      src = copy_fixture(base)
+      server = start_plugins(dir)
+      install!(server, ~s|{:hello_plugin, path: "#{src}"}|)
+      stop!(server)
+      install_dir = Path.join(dir, "hello_plugin")
+      File.cp_r!(install_dir, install_dir <> ".old")
+      File.rm_rf!(Path.join(install_dir, "ebin"))
+
+      server = start_plugins(dir)
+      assert %{plugin: %{name: "Hello"}} = entry(server, :hello_plugin)
+      assert File.ls!(install_dir) == ["ebin"]
+      refute File.exists?(install_dir <> ".old")
+    end
+  end
+
   describe "startup" do
     test "a good entry loads (built first), a broken one is failed", %{base: base, dir: dir} do
       src = copy_fixture(base)
@@ -1009,6 +1281,29 @@ defmodule Beamdash.PluginsTest do
   end
 
   describe "active set" do
+    test "a plugin being rebuilt is not active, so its collectors don't run", %{
+      base: base,
+      dir: dir
+    } do
+      {peer, node} = Fixture.start_peer()
+      on_exit(fn -> Fixture.stop_peer(peer) end)
+      target = start_target()
+      {:ok, _} = Target.connect(Atom.to_string(node), Fixture.cookie(), target)
+
+      src = copy_fixture(base)
+      server = start_plugins(dir, target: target, refresh_ms: 100)
+      install!(server, ~s|{:hello_plugin, path: "#{src}"}|)
+      start_app(node, "1.2.0")
+      eventually(fn -> match?([%{app: :hello_plugin}], Plugins.active(server)) end)
+
+      holder = hold_rebuild(server, :hello_plugin)
+      assert Plugins.active(server) == []
+      assert %{status: :building} = entry(server, :hello_plugin)
+
+      Process.exit(holder, :kill)
+      eventually(fn -> match?([%{app: :hello_plugin}], Plugins.active(server)) end)
+    end
+
     test "follows the node's running applications", %{base: base, dir: dir} do
       {peer, node} = Fixture.start_peer()
       on_exit(fn -> Fixture.stop_peer(peer) end)
