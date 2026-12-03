@@ -715,8 +715,16 @@ defmodule Beamdash.Bench do
 
   defp form_atom("", what), do: {:error, "Enter the RPC #{what}."}
 
-  defp form_atom(name, _what) when byte_size(name) <= 255,
-    do: {:ok, String.to_atom(name)}
+  # Only an atom that already exists is used. Each typed name that became a new
+  # atom would stay in the table for good, so a form could exhaust it. A module
+  # or function from the node's list has its atom already, so it still works.
+  defp form_atom(name, what) when byte_size(name) <= 255 do
+    {:ok, String.to_existing_atom(name)}
+  rescue
+    ArgumentError ->
+      shown = String.replace_prefix(name, "Elixir.", "")
+      {:error, "The RPC #{what} #{inspect(shown)} is not known here. Pick it from the list."}
+  end
 
   defp form_atom(_name, what), do: {:error, "The RPC #{what} is too long."}
 

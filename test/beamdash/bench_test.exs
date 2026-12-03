@@ -373,6 +373,20 @@ defmodule Beamdash.BenchTest do
     end
   end
 
+  test "a typed name that is not an existing atom is refused, and no atom is made" do
+    name = "NoSuchModule#{System.unique_integer([:positive])}"
+
+    assert form_error([%{"module" => name, "function" => "node"}]) =~ "is not known here"
+
+    assert_raise ArgumentError, fn -> String.to_existing_atom("Elixir." <> name) end
+
+    fun = "no_such_fun_#{System.unique_integer([:positive])}"
+
+    assert form_error([%{"module" => "erlang", "function" => fun}]) =~ "is not known here"
+
+    assert_raise ArgumentError, fn -> String.to_existing_atom(fun) end
+  end
+
   describe "generators" do
     test "a string generator longer than the cap is refused" do
       assert_raise ArgumentError, ~r/needs a length/, fn ->
