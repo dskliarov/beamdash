@@ -229,7 +229,7 @@ defmodule Beamdash.SettingsTest do
     assert conn.resp_body =~ ~s(aria-checked="false")
     assert conn.resp_body =~ "Enable Jev analysis"
     assert conn.resp_body =~ "Disabled"
-    assert conn.resp_body =~ ~s(href="/settings")
+    refute conn.resp_body =~ ~s(id="main-nav")
   end
 
   test "source folders are saved, expanded, and still set after a restart" do

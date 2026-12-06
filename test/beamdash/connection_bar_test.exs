@@ -54,6 +54,17 @@ defmodule Beamdash.ConnectionBarTest do
     assigns |> BeamdashWeb.Layouts.header() |> rendered_to_string()
   end
 
+  test "the menus show only with a connection" do
+    base = Fixture.with_conn(%Phoenix.LiveView.Socket{}).assigns.conn
+
+    disconnected = %{assigns: %{conn: %{base | status: :disconnected, node: nil}}}
+    refute bar(disconnected) =~ ~s(id="main-nav")
+    assert bar(disconnected) =~ ~s(id="connect-form")
+
+    connected = %{assigns: %{conn: %{base | status: :connected, node: node()}}}
+    assert bar(connected) =~ ~s(id="main-nav")
+  end
+
   test "a Kubernetes connection shows its cluster, namespace and pod above the node" do
     html =
       bar(%{
@@ -185,8 +196,23 @@ defmodule Beamdash.ConnectionBarTest do
       private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
     }
 
-    {:cont, mounted} = Connection.on_mount(:default, %{}, %{}, Fixture.with_conn(mounted))
+    # no connection on this mount, so the page redirects to the root; the filter is still read
+    {:halt, mounted} = Connection.on_mount(:default, %{}, %{}, Fixture.with_conn(mounted))
+    assert {:redirect, %{to: "/"}} = mounted.redirected
     assert mounted.assigns.conn.only_selected == true
+  end
+
+  test "Settings and the root stay on a connected mount with no connection" do
+    for view <- [BeamdashWeb.SettingsLive, BeamdashWeb.HomeLive] do
+      mounted =
+        Fixture.with_conn(%Phoenix.LiveView.Socket{
+          transport_pid: self(),
+          view: view,
+          private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
+        })
+
+      assert {:cont, _} = Connection.on_mount(:default, %{}, %{}, mounted)
+    end
   end
 
   test "the connected nodes are links to select one, with this session's node marked" do
@@ -487,6 +513,28 @@ defmodule Beamdash.ConnectionBarTest do
     # the node typed last is offered again
     assert html =~ ~s(value="#{node}")
     refute html =~ "Disconnect"
+  end
+
+  test "a tick that finds every connection gone leaves the page for the root", %{node: node} do
+    {:halt, s} =
+      Connection.handle_event(
+        "connect",
+        %{"node" => Atom.to_string(node), "cookie" => Fixture.cookie()},
+        socket()
+      )
+
+    s = %{s | view: BeamdashWeb.SystemLive, redirected: nil}
+
+    # the node goes away, and the page's disconnect message is never handled
+    :ok = Target.disconnect()
+    assert {:halt, s} = Connection.handle_info(:beamdash_conn_tick, s)
+    assert s.redirected == {:live, :redirect, %{kind: :push, to: "/"}}
+  end
+
+  test "a page that never had a connection stays put when the tick runs" do
+    s = %{socket() | view: BeamdashWeb.SettingsLive, redirected: nil}
+    assert {:halt, s} = Connection.handle_info(:beamdash_conn_tick, s)
+    assert s.redirected == nil
   end
 
   test "connecting from the bar selects the node and returns to the System tab", %{node: node} do
@@ -1242,7 +1290,7 @@ defmodule Beamdash.ConnectionBarTest do
         private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
       })
 
-    {:cont, s} = Connection.on_mount(:default, %{}, %{}, socket)
+    {:halt, s} = Connection.on_mount(:default, %{}, %{}, socket)
     assert s.assigns.conn.method == :kubectl
     assert_receive :beamdash_restore_saved_kube
     {:halt, s} = Connection.handle_info(:beamdash_restore_saved_kube, s)
@@ -1261,7 +1309,7 @@ defmodule Beamdash.ConnectionBarTest do
     {:halt, _} =
       Connection.handle_info({:beamdash_kube_namespaces, cluster, {:ok, ["default", "prod"]}}, s)
 
-    {:cont, s} = Connection.on_mount(:default, %{}, %{}, socket)
+    {:halt, s} = Connection.on_mount(:default, %{}, %{}, socket)
     assert_receive :beamdash_restore_saved_kube
     {:halt, s} = Connection.handle_info(:beamdash_restore_saved_kube, s)
     refute_receive {:beamdash_kube_listed, _, _, _, _}, 300

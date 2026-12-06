@@ -168,7 +168,7 @@ defmodule Beamdash.AppsTest do
                ~s(href="/?pid=#{URI.encode_www_form(Beamdash.Format.pid(kernel_sup.pid, :erlang))}")
 
       assert html =~ "Process info"
-      assert html =~ ~s(href="/apps")
+      refute html =~ ~s(id="main-nav")
     end
 
     test "a process of the tree: its details and the module that runs it", %{node: node} do

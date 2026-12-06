@@ -153,6 +153,29 @@ defmodule Beamdash.BenchTest do
     assert s.ok > 0 and s.ok <= 20
   end
 
+  test "each second of a run keeps its calls, errors and latency, and the seconds add up" do
+    steps = [%{driver: OddDriver, label: "sleep", answer: :ok, sleep: 20}]
+
+    results = Bench.run(steps, concurrency: 2, duration_ms: 2_100)
+    s = step(results, "sleep")
+
+    # one entry per second from the start, with no gaps
+    assert Enum.map(s.series, & &1.sec) == Enum.to_list(0..(length(s.series) - 1))
+    assert length(s.series) in 2..3
+
+    assert Enum.sum(Enum.map(s.series, & &1.calls)) == s.ok + s.errors
+    assert Enum.sum(Enum.map(s.series, & &1.errors)) == s.errors
+
+    # k6-style numbers: min <= median <= p90 <= p95 <= p99 <= max, and the average between min and max
+    assert s.min_us <= s.avg_us and s.avg_us <= s.max_us
+    assert s.min_us <= s.p50_us and s.p50_us <= s.p90_us and s.p90_us <= s.p95_us
+    assert s.p95_us <= s.p99_us and s.p99_us <= s.max_us
+    assert s.error_rate == Float.round(s.errors * 100 / (s.ok + s.errors), 2)
+
+    busy = Enum.filter(s.series, &(&1.calls > 0))
+    assert Enum.all?(busy, &(&1.avg_ms >= 20.0 and &1.max_ms >= &1.avg_ms))
+  end
+
   test "a run with an owner stops once the owner is gone" do
     owner = spawn(fn -> :ok end)
     ref = Process.monitor(owner)
@@ -243,6 +266,15 @@ defmodule Beamdash.BenchTest do
 
   defp form_error(steps), do: elem(Bench.from_plan(plan(steps), node()), 1)
 
+  defp http_plan(headers, overrides \\ %{}) do
+    plan([
+      Map.merge(
+        %{"type" => "http", "url" => "http://127.0.0.1:1/", "headers" => headers},
+        overrides
+      )
+    ])
+  end
+
   describe "from_plan/3 (the Bench page's form)" do
     test "each step becomes a phase with its own workers, duration and rate" do
       steps = [
@@ -271,6 +303,49 @@ defmodule Beamdash.BenchTest do
       assert %{driver: Beamdash.Bench.HTTP, method: :get, expect: 204} = http.step
     end
 
+    test "an RPC step sent to all connected nodes is one phase per node, in order" do
+      steps = [
+        %{"module" => "erlang", "function" => "node", "targets" => "all", "label" => "who"},
+        %{"module" => "erlang", "function" => "node", "targets" => "active"}
+      ]
+
+      assert {:ok, [a, b, c]} =
+               Bench.from_plan(plan(steps), :one@node, [], [:one@node, :two@node])
+
+      assert %{node: :one@node} = a.step
+      assert a.label == "who on one@node"
+      assert %{node: :two@node} = b.step
+      assert b.label == "who on two@node"
+      assert %{node: :one@node} = c.step
+      assert c.label == ":erlang.node/0"
+    end
+
+    test "a step sent to all nodes with no label is named after the step and the node" do
+      steps = [%{"module" => "erlang", "function" => "node", "targets" => "all"}]
+
+      assert {:ok, [_, %{label: label}]} =
+               Bench.from_plan(plan(steps), :one@node, [], [:one@node, :two@node])
+
+      assert label == ":erlang.node/0 on two@node"
+    end
+
+    test "a round robin RPC step is one phase whose calls take the nodes in turn" do
+      steps = [%{"module" => "erlang", "function" => "node", "targets" => "round_robin"}]
+      nodes = [:one@node, :two@node, :three@node]
+
+      assert {:ok, [%{step: step}]} = Bench.from_plan(plan(steps), :one@node, [], nodes)
+
+      picks = for _ <- 1..4, do: Beamdash.Bench.RPC.pick_node(step)
+      assert picks == [:one@node, :two@node, :three@node, :one@node]
+    end
+
+    test "round robin with no connected nodes list falls back to the active node" do
+      steps = [%{"module" => "erlang", "function" => "node", "targets" => "round_robin"}]
+
+      assert {:ok, [%{step: step}]} = Bench.from_plan(plan(steps), :one@node, [], [])
+      assert Beamdash.Bench.RPC.pick_node(step) == :one@node
+    end
+
     test "an HTTP step's URL placeholders are drawn per call" do
       steps = [
         %{"type" => "http", "method" => "get", "url" => "http://127.0.0.1:1/a/{{$int:1,9}}"}
@@ -295,10 +370,40 @@ defmodule Beamdash.BenchTest do
       assert form_error(steps) =~ ~r/^Step 1: .*needs POST/
 
       steps = [
-        %{"type" => "http", "url" => "http://127.0.0.1:1/", "body" => "x", "method" => "post"}
+        %{
+          "type" => "http",
+          "url" => "http://127.0.0.1:1/",
+          "body" => "x",
+          "method" => "post",
+          "media_type" => "text/plain"
+        }
       ]
 
-      assert {:ok, [%{step: %{method: :post, body: "x"}}]} = Bench.from_plan(plan(steps), node())
+      assert {:ok, [%{step: %{method: :post, body: "x", content_type: "text/plain"}}]} =
+               Bench.from_plan(plan(steps), node())
+    end
+
+    test "a JSON media type sends a body that is not JSON only as an error" do
+      steps = [
+        %{"type" => "http", "url" => "http://127.0.0.1:1/", "body" => "{nope", "method" => "post"}
+      ]
+
+      assert {:error, "Step 1: The body is not valid JSON" <> _} =
+               Bench.from_plan(plan(steps), node())
+    end
+
+    test "a step with no media type sends JSON" do
+      steps = [
+        %{
+          "type" => "http",
+          "url" => "http://127.0.0.1:1/",
+          "body" => ~s({"a": 1}),
+          "method" => "post"
+        }
+      ]
+
+      assert {:ok, [%{step: %{content_type: "application/json"}}]} =
+               Bench.from_plan(plan(steps), node())
     end
 
     test "a JSON body with generators is drawn per call" do
@@ -596,6 +701,46 @@ defmodule Beamdash.BenchTest do
       assert msg =~ "has no run/1 function"
     end
 
+    test "a step's p95 and error limits are read from the form; blank means no limit" do
+      steps = [
+        %{"module" => "erlang", "function" => "node", "max_p95_ms" => "500", "max_errors" => "1"},
+        %{"module" => "erlang", "function" => "node", "max_p95_ms" => "", "max_errors" => ""}
+      ]
+
+      assert {:ok, [limited, open]} = Bench.from_plan(plan(steps), node())
+      assert limited.thresholds == %{p95_us: 500_000, error_pct: 1, check_pct: nil}
+      assert open.thresholds == %{p95_us: nil, error_pct: nil, check_pct: nil}
+    end
+
+    test "a run judges each limit against its step: a slow step fails its p95, a clean one passes" do
+      slow = %{driver: OddDriver, label: "slow", answer: :ok, sleep: 20}
+
+      phases = [
+        Bench.phase(slow,
+          concurrency: 1,
+          duration_ms: 300,
+          thresholds: %{p95_us: 1_000, error_pct: 0}
+        ),
+        Bench.phase(slow,
+          label: "fast enough",
+          concurrency: 1,
+          duration_ms: 300,
+          thresholds: %{p95_us: 10_000_000, error_pct: 0}
+        )
+      ]
+
+      assert [slow_entry, fast_entry] = Bench.run_plan(phases, []).phases
+
+      assert [
+               %{name: "p(95) <= 1ms", pass: false, actual: actual},
+               %{name: "errors <= 0%", pass: true}
+             ] =
+               slow_entry.thresholds
+
+      assert actual =~ "ms"
+      assert Enum.all?(fast_entry.thresholds, & &1.pass)
+    end
+
     test "a plugin driver's generated arguments are drawn per call" do
       steps = [
         %{"type" => "plugin", "driver" => "gen", "plugin_args" => ~s({"n": {"$int": [1, 10]}})}
@@ -620,6 +765,235 @@ defmodule Beamdash.BenchTest do
       assert %{ok: 0, errors: errors, last_error: last} = step(results, "bad")
       assert errors > 0
       assert last =~ "asked_to_fail"
+    end
+  end
+
+  describe "stages" do
+    test "the form reads ramps as seconds:workers, and the peak and total set the workers and duration" do
+      assert {:ok,
+              [%{step: _, concurrency: 2, duration_ms: 2000, stages: [{1000, 2}, {1000, 0}]}]} =
+               Bench.from_plan(
+                 plan([%{"module" => "erlang", "function" => "node", "stages" => "1:2 1:0"}]),
+                 node()
+               )
+    end
+
+    test "stages with a rate are refused, and so is a stage with no workers" do
+      assert form_error([
+               %{
+                 "module" => "erlang",
+                 "function" => "node",
+                 "stages" => "1:2",
+                 "rate" => "10"
+               }
+             ]) =~ "Stages cannot be combined with a rate"
+
+      assert form_error([
+               %{"module" => "erlang", "function" => "node", "stages" => "1:0"}
+             ]) =~ "At least one stage needs workers above 0"
+
+      assert form_error([
+               %{"module" => "erlang", "function" => "node", "stages" => "x:2"}
+             ]) =~ "Stages look like"
+    end
+
+    test "a stage with no workers runs nothing, and the next stage's workers run" do
+      rpc = Bench.rpc(node(), :erlang, :node, [], label: "node")
+      phase = Bench.phase(rpc, stages: [{1000, 0}, {1000, 2}])
+
+      assert phase.concurrency == 2 and phase.duration_ms == 2000
+      assert [%{step: step}] = Bench.run_plan([phase], []).phases
+      assert [%{sec: 0, calls: 0}, %{sec: 1, calls: calls}] = Enum.take(step.series, 2)
+      assert calls > 0
+    end
+
+    test "each second of a series says how many workers were wanted in it" do
+      rpc = Bench.rpc(node(), :erlang, :node, [], label: "node")
+
+      fixed = Bench.run([rpc], concurrency: 2, duration_ms: 1000)
+      assert [%{workers: 2} | _] = hd(fixed.steps).series
+
+      ramped = Bench.run([rpc], stages: [{1000, 0}, {1000, 2}])
+
+      assert [0, 1] ==
+               ramped.steps |> hd() |> Map.get(:series) |> Enum.take(2) |> Enum.map(& &1.workers)
+    end
+
+    test "stages with a rate, and stages that are malformed, are refused before any worker starts" do
+      rpc = Bench.rpc(node(), :erlang, :node, [], label: "node")
+
+      assert_raise ArgumentError, ~r/cannot be combined with a rate/, fn ->
+        Bench.run([rpc], stages: [{100, 1}], rate: 10)
+      end
+
+      assert_raise ArgumentError, ~r/workers >= 0/, fn ->
+        Bench.run([rpc], stages: [{0, 1}])
+      end
+
+      assert_raise ArgumentError, ~r/one must be at least 1/, fn ->
+        Bench.run([rpc], stages: [{100, 0}])
+      end
+
+      assert_raise ArgumentError, ~r/at least one stage/, fn ->
+        Bench.phase(rpc, stages: [])
+      end
+    end
+
+    test "idle workers stop at once when the owner is gone, instead of waiting out the stages" do
+      rpc = Bench.rpc(node(), :erlang, :node, [], label: "node")
+      dead = spawn(fn -> :ok end)
+      ref = Process.monitor(dead)
+      assert_receive {:DOWN, ^ref, :process, ^dead, _}
+
+      {us, result} =
+        :timer.tc(fn -> Bench.run([rpc], stages: [{60_000, 0}, {60_000, 2}], owner: dead) end)
+
+      assert us < 5_000_000
+      assert Enum.all?(result.steps, &(&1.ok + &1.errors == 0))
+    end
+  end
+
+  describe "checks" do
+    test "a check on the body is counted apart from errors: all pass, so 100%", %{base: base} do
+      step = Bench.http(:get, base <> "/ok", check: "fine")
+      results = Bench.run([step], concurrency: 1, duration_ms: 300)
+
+      assert %{ok: ok, errors: 0, checks_total: total, checks_passed: total, check_pct: 100.0} =
+               hd(results.steps)
+
+      assert total > 0 and total == ok
+    end
+
+    test "a body without the check text fails the check, not the call", %{base: base} do
+      step = Bench.http(:get, base <> "/ok", check: "nothing like this")
+      results = Bench.run([step], concurrency: 1, duration_ms: 300)
+
+      assert %{errors: 0, checks_passed: 0, check_pct: +0.0} = hd(results.steps)
+      assert hd(results.steps).checks_total > 0
+    end
+
+    test "a minimum check rate is a threshold: a step below it fails, and it is read from the form",
+         %{base: base} do
+      step = Bench.http(:get, base <> "/ok", check: "nothing like this")
+
+      run =
+        Bench.run_plan([Bench.phase(step, duration_ms: 200, thresholds: %{check_pct: 50})], [])
+
+      assert [%{thresholds: [%{name: "checks >= 50%", pass: false}]}] = run.phases
+
+      assert {:error, "Step 1: Min checks (%) must be 0 to 100."} =
+               Bench.from_plan(
+                 plan([%{"type" => "http", "url" => base <> "/ok", "min_checks" => "150"}]),
+                 node()
+               )
+
+      # a step with no check cannot meet a minimum, so the form refuses it
+      assert {:error, "Step 1: Min checks needs a check" <> _} =
+               Bench.from_plan(
+                 plan([%{"module" => "erlang", "function" => "node", "min_checks" => "50"}]),
+                 node()
+               )
+    end
+
+    test "an empty check, and a check on a HEAD request, are refused", %{base: base} do
+      assert_raise ArgumentError, ~r/:check/, fn -> Bench.http(:get, base <> "/ok", check: "") end
+
+      assert_raise ArgumentError, ~r/:check/, fn ->
+        Bench.http(:head, base <> "/ok", check: "x")
+      end
+    end
+
+    test "a step without a check has no check numbers", %{base: base} do
+      results = Bench.run([Bench.http(:get, base <> "/ok")], concurrency: 1, duration_ms: 200)
+
+      assert %{checks_total: 0, check_pct: nil} = hd(results.steps)
+    end
+
+    test "the form reads the check, and a blank check is no check", %{base: base} do
+      assert {:ok, [%{step: %{check: "fine"}}]} =
+               Bench.from_plan(
+                 plan([%{"type" => "http", "url" => base <> "/ok", "check" => " fine "}]),
+                 node()
+               )
+
+      assert {:ok, [%{step: %{check: nil}}]} =
+               Bench.from_plan(plan([%{"type" => "http", "url" => base <> "/ok"}]), node())
+    end
+  end
+
+  describe "request headers" do
+    test "rows become request headers in row order, with blank rows dropped and values trimmed" do
+      headers = %{
+        "2" => %{"name" => " X-Trace ", "value" => " abc "},
+        "0" => %{"name" => "Accept", "value" => "text/plain"},
+        "1" => %{"name" => " ", "value" => ""}
+      }
+
+      assert {:ok, [%{step: %{headers: [{"Accept", "text/plain"}, {"X-Trace", "abc"}]}}]} =
+               Bench.from_plan(http_plan(headers), node())
+    end
+
+    test "a name that is not a token, or a value with a line break, is reported by its row" do
+      bad_name = http_plan(%{"0" => %{"name" => "Bad Name", "value" => "x"}})
+
+      assert {:error, message} = Bench.from_plan(bad_name, node())
+      assert message =~ ~r/^Step 1: Header 1: "Bad Name" is not a valid header name/
+
+      split = http_plan(%{"0" => %{"name" => "X-A", "value" => "a\r\nb"}})
+
+      assert {:error, "Step 1: Header 1: the value has a line break."} =
+               Bench.from_plan(split, node())
+    end
+
+    test "a Content-Type row sets the body's media type on POST, and is not sent twice" do
+      headers = %{
+        "0" => %{"name" => "content-type", "value" => "text/plain"},
+        "1" => %{"name" => "X-Id", "value" => "7"}
+      }
+
+      post =
+        http_plan(headers, %{
+          "method" => "post",
+          "body" => "x",
+          "media_type" => "application/json"
+        })
+
+      assert {:ok, [%{step: step}]} = Bench.from_plan(post, node())
+
+      assert %{method: :post, body: "x", content_type: "text/plain", headers: [{"X-Id", "7"}]} =
+               step
+    end
+
+    test "a Content-Type row with no body stays a plain header" do
+      headers = %{
+        "0" => %{"name" => "Content-Type", "value" => "text/plain"},
+        "1" => %{"name" => "X-Id", "value" => "7"}
+      }
+
+      post =
+        http_plan(headers, %{
+          "method" => "post",
+          "body" => "  ",
+          "media_type" => "application/json"
+        })
+
+      assert {:ok,
+              [%{step: %{body: nil, headers: [{"Content-Type", "text/plain"}, {"X-Id", "7"}]}}]} =
+               Bench.from_plan(post, node())
+    end
+
+    test "a name or value that is not text is a row error, not a crash" do
+      bad = http_plan(%{"0" => %{"name" => %{"x" => "1"}, "value" => "a"}})
+
+      assert {:error, message} = Bench.from_plan(bad, node())
+      assert message =~ ~r/^Step 1: Header 1: "" is not a valid header name/
+    end
+
+    test "on GET a Content-Type row is sent as a plain header" do
+      headers = %{"0" => %{"name" => "Content-Type", "value" => "text/plain"}}
+
+      assert {:ok, [%{step: %{headers: [{"Content-Type", "text/plain"}]}}]} =
+               Bench.from_plan(http_plan(headers), node())
     end
   end
 

@@ -120,7 +120,12 @@ defmodule BeamdashWeb.Connection do
         do: send(self(), :beamdash_restore_saved_kube)
     end
 
-    {:cont, socket}
+    # A page opened or refreshed with no connection goes to the root. The root and Settings
+    # (where a connection is set up) stay.
+    if connected?(socket) and status != :connected and
+         socket.view not in [BeamdashWeb.HomeLive, BeamdashWeb.SettingsLive],
+       do: {:halt, redirect(socket, to: "/")},
+       else: {:cont, socket}
   end
 
   @doc false
@@ -530,7 +535,7 @@ defmodule BeamdashWeb.Connection do
 
   def handle_info(:beamdash_conn_tick, socket) do
     Process.send_after(self(), :beamdash_conn_tick, @refresh_ms)
-    {:halt, refresh(socket)}
+    {:halt, socket |> leave_if_all_lost() |> refresh()}
   end
 
   # The event does not say which connection it is about, so the bar is
@@ -913,6 +918,19 @@ defmodule BeamdashWeb.Connection do
   end
 
   def kube_target(_source, _clusters), do: nil
+
+  # A page that was on a connection goes to the root once every connection is gone (none is
+  # reconnecting). The tick finds a lost node even when its disconnect message did not arrive.
+  # A page that never had a connection, such as Settings, stays.
+  defp leave_if_all_lost(%{assigns: %{conn: %{status: :connected}}} = socket) do
+    socket = resolve(socket)
+
+    if socket.assigns.conn.status != :connected and socket.assigns.conn.reconnecting == nil,
+      do: to_root(socket),
+      else: socket
+  end
+
+  defp leave_if_all_lost(socket), do: socket
 
   defp refresh(%{assigns: %{conn: %{status: :connected} = conn}} = socket) do
     case Target.node_info(conn.server) do

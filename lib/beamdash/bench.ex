@@ -63,6 +63,19 @@ defmodule Beamdash.Bench do
       raise ArgumentError, "a :body (text, or JSON with generators) needs POST, PUT or PATCH"
     end
 
+    # A HEAD response has no body, so a check on its body could never pass
+    case Keyword.get(opts, :check) do
+      nil ->
+        :ok
+
+      check when is_binary(check) and check != "" and method != :head ->
+        :ok
+
+      _ ->
+        raise ArgumentError,
+              "a :check is text the body must contain, and needs a method with a body"
+    end
+
     # a JSON body (a map or list) is sent as text; its generators are drawn per call
     text = if is_binary(body) or is_nil(body), do: body, else: Jason.encode!(Gen.validate!(body))
 
@@ -83,6 +96,7 @@ defmodule Beamdash.Bench do
       body: text,
       content_type: Keyword.get(opts, :content_type, "application/json"),
       expect: Keyword.get(opts, :expect, 200..299),
+      check: Keyword.get(opts, :check),
       timeout: Keyword.get(opts, :timeout, @default_timeout)
     }
 
@@ -126,11 +140,17 @@ defmodule Beamdash.Bench do
   `:last_error`.
   """
   def run(steps, opts \\ []) do
-    concurrency = Keyword.get(opts, :concurrency, 1)
-    duration_ms = Keyword.fetch!(opts, :duration_ms)
+    stages = Keyword.get(opts, :stages)
     rate = Keyword.get(opts, :rate)
+
+    {concurrency, duration_ms} =
+      if stages,
+        do: stages_shape!(stages),
+        else: {Keyword.get(opts, :concurrency, 1), Keyword.fetch!(opts, :duration_ms)}
+
     validate!(steps, concurrency, duration_ms)
     validate_rate!(rate)
+    if stages && rate, do: raise(ArgumentError, "stages cannot be combined with a rate")
 
     HTTP.ensure_profile(concurrency)
     pools = start_pools(steps, concurrency)
@@ -146,7 +166,8 @@ defmodule Beamdash.Bench do
         0..(concurrency - 1)
         |> Enum.map(fn k ->
           pace = pace(rate, concurrency, k)
-          Task.async(fn -> worker(indexed, deadline, owner, pace, %{}) end)
+          gate = if stages, do: {k, stages}
+          Task.async(fn -> worker(indexed, started, deadline, owner, pace, gate, %{}) end)
         end)
         |> Task.await_many(:infinity)
         |> Enum.reduce(%{}, &merge/2)
@@ -157,7 +178,7 @@ defmodule Beamdash.Bench do
         elapsed_ms: elapsed_ms,
         concurrency: concurrency,
         rate: rate,
-        steps: summarize(indexed, acc, elapsed_ms)
+        steps: indexed |> summarize(acc, elapsed_ms) |> with_workers(stages, concurrency)
       }
     after
       stop_pools(pools)
@@ -251,35 +272,50 @@ defmodule Beamdash.Bench do
   and `:rate` (as `run/2`), and a `:label` (the step's own by default).
   """
   def phase(step, opts \\ []) do
+    stages = Keyword.get(opts, :stages)
+
+    {concurrency, duration_ms} =
+      if stages,
+        do: stages_shape!(stages),
+        else: {Keyword.get(opts, :concurrency, 1), Keyword.get(opts, :duration_ms, 10_000)}
+
     %{
       step: step,
       label: Keyword.get(opts, :label, step.label),
-      concurrency: Keyword.get(opts, :concurrency, 1),
-      duration_ms: Keyword.get(opts, :duration_ms, 10_000),
-      rate: Keyword.get(opts, :rate)
+      concurrency: concurrency,
+      duration_ms: duration_ms,
+      rate: Keyword.get(opts, :rate),
+      stages: stages,
+      thresholds: Keyword.get(opts, :thresholds, %{})
     }
   end
 
   @doc """
   Runs `phases` one after another, each with its own workers, duration and
   rate; a phase starts when the one before it has ended. Stops early when the
-  `:owner` is gone. Returns `%{elapsed_ms, phases: [...]}`, one entry per
+  `:owner` is gone. `:on_phase` is called as `fun.(n, total, phase)` just before
+  phase `n` of `total` starts. Returns `%{elapsed_ms, phases: [...]}`, one entry per
   phase run, with its settings and its step's numbers.
   """
   def run_plan(phases, opts \\ [])
 
   def run_plan(phases, opts) when is_list(phases) and phases != [] do
     owner = Keyword.get(opts, :owner)
+    on_phase = Keyword.get(opts, :on_phase, fn _n, _total, _phase -> :ok end)
     started = now_ms()
+    total = length(phases)
 
     done =
-      Enum.reduce_while(phases, [], fn phase, acc ->
+      Enum.reduce_while(Enum.with_index(phases, 1), [], fn {phase, n}, acc ->
         if alive?(owner) do
+          on_phase.(n, total, phase)
+
           result =
             run([phase.step],
               concurrency: phase.concurrency,
               duration_ms: phase.duration_ms,
               rate: phase.rate,
+              stages: phase.stages,
               owner: owner
             )
 
@@ -288,8 +324,10 @@ defmodule Beamdash.Bench do
             concurrency: phase.concurrency,
             duration_ms: phase.duration_ms,
             rate: phase.rate,
+            stages: phase.stages,
             elapsed_ms: result.elapsed_ms,
-            step: hd(result.steps)
+            step: hd(result.steps),
+            thresholds: judge(phase.thresholds, hd(result.steps))
           }
 
           {:cont, [entry | acc]}
@@ -354,17 +392,65 @@ defmodule Beamdash.Bench do
     {interval, now_us() + div(k * interval, concurrency)}
   end
 
-  defp worker(indexed, deadline, owner, pace, acc) do
+  # How long a worker waits before it checks its stage again
+  @idle_ms 10
+
+  # A worker with a stage gate `{k, stages}` runs only while the stages' target is above
+  # k. Otherwise it waits, so the workers above the target are idle for that time.
+  defp worker(indexed, started, deadline, owner, pace, gate, acc) do
     due = due_us(pace)
 
     cond do
       now_ms() >= deadline or not alive?(owner) -> acc
+      not active?(gate, started) -> idle(indexed, started, deadline, owner, pace, gate, acc)
       due && div(due, 1000) >= deadline -> acc
-      true -> worker_pass(indexed, deadline, owner, pace, due, acc)
+      true -> worker_pass(indexed, started, deadline, owner, pace, gate, due, acc)
     end
   end
 
-  defp worker_pass(indexed, deadline, owner, pace, due, acc) do
+  defp idle(indexed, started, deadline, owner, pace, gate, acc) do
+    Process.sleep(@idle_ms)
+    worker(indexed, started, deadline, owner, pace, gate, acc)
+  end
+
+  defp active?(nil, _started), do: true
+  defp active?({k, stages}, started), do: k < target_at(stages, now_ms() - started)
+
+  # The workers wanted at `t` ms into a run. Each stage ramps in a straight line from the
+  # target before it (0 at the start) to its own target, then the next stage begins.
+  defp target_at(stages, t), do: target_at(stages, t, 0)
+
+  defp target_at([], _t, _from), do: 0
+
+  defp target_at([{ms, to} | rest], t, from) do
+    if t < ms,
+      do: from + div((to - from) * t, ms),
+      else: target_at(rest, t - ms, to)
+  end
+
+  # Peak workers and total milliseconds of a list of `{ms, workers}` stages.
+  defp stages_shape!([_ | _] = stages) do
+    valid? =
+      Enum.all?(stages, fn
+        {ms, w} -> is_integer(ms) and ms >= 1 and is_integer(w) and w >= 0
+        _ -> false
+      end)
+
+    peak = if valid?, do: stages |> Enum.map(&elem(&1, 1)) |> Enum.max(), else: 0
+
+    unless valid? and peak >= 1,
+      do:
+        raise(
+          ArgumentError,
+          "each stage is {ms, workers} with ms >= 1 and workers >= 0, and one must be at least 1"
+        )
+
+    {peak, stages |> Enum.map(&elem(&1, 0)) |> Enum.sum()}
+  end
+
+  defp stages_shape!(_stages), do: raise(ArgumentError, "stages need at least one stage")
+
+  defp worker_pass(indexed, started, deadline, owner, pace, gate, due, acc) do
     if due, do: sleep_until(due)
     lag = if due, do: max(now_us() - due, 0), else: 0
 
@@ -374,11 +460,18 @@ defmodule Beamdash.Bench do
           acc
         else
           {us, outcome} = :timer.tc(fn -> execute(step) end)
-          record(acc, i, outcome, us + lag)
+          record(acc, i, outcome, us + lag, second(started, deadline))
         end
       end)
 
-    worker(indexed, deadline, owner, next_pace(pace), acc)
+    worker(indexed, started, deadline, owner, next_pace(pace), gate, acc)
+  end
+
+  # The second of the run a call ends in. A call that ends after the deadline counts in the
+  # run's last second, so that second is not cut short by the calls that finish late.
+  defp second(started, deadline) do
+    last = max(div(deadline - started, 1000) - 1, 0)
+    min(div(now_ms() - started, 1000), last)
   end
 
   defp due_us(nil), do: nil
@@ -408,6 +501,7 @@ defmodule Beamdash.Bench do
     case driver.run(resolve(step)) do
       :ok -> :ok
       {:ok, _} -> :ok
+      {:check, passed?} when is_boolean(passed?) -> {:check, passed?}
       {:error, reason} -> {:error, reason}
       other -> {:error, {:bad_return, other}}
     end
@@ -418,16 +512,55 @@ defmodule Beamdash.Bench do
   # Latencies go into a histogram keyed by their first three significant
   # digits (the bucket's lower bound, under 0.1% below the value), so memory
   # grows with the spread of latencies, not with the number of calls.
-  @empty %{ok: 0, errors: 0, hist: %{}, max_us: 0, last_error: nil}
+  # `ticks` holds, per second of the run, {calls, errors, total_us, max_us}: the series the
+  # run's graphs are drawn from.
+  @empty %{
+    ok: 0,
+    errors: 0,
+    hist: %{},
+    max_us: 0,
+    min_us: nil,
+    sum_us: 0,
+    last_error: nil,
+    ticks: %{},
+    checks_total: 0,
+    checks_passed: 0
+  }
 
-  defp record(acc, i, outcome, us) do
+  # A check is a named assertion on a response that is ok: it never adds an error.
+  # Its outcome is `{:check, passed?}`.
+  defp record(acc, i, outcome, us, sec) do
     s = Map.get(acc, i, @empty)
-    s = %{s | hist: Map.update(s.hist, bucket(us), 1, &(&1 + 1)), max_us: max(s.max_us, us)}
+    errors = if match?({:error, _}, outcome), do: 1, else: 0
+
+    tick = fn {calls, errs, total, most} ->
+      {calls + 1, errs + errors, total + us, max(most, us)}
+    end
+
+    s = %{
+      s
+      | hist: Map.update(s.hist, bucket(us), 1, &(&1 + 1)),
+        max_us: max(s.max_us, us),
+        min_us: if(s.min_us, do: min(s.min_us, us), else: us),
+        sum_us: s.sum_us + us,
+        ticks: Map.update(s.ticks, sec, tick.({0, 0, 0, 0}), tick)
+    }
 
     s =
       case outcome do
-        :ok -> %{s | ok: s.ok + 1}
-        {:error, reason} -> %{s | errors: s.errors + 1, last_error: inspect(reason)}
+        :ok ->
+          %{s | ok: s.ok + 1}
+
+        {:check, passed?} ->
+          %{
+            s
+            | ok: s.ok + 1,
+              checks_total: s.checks_total + 1,
+              checks_passed: s.checks_passed + if(passed?, do: 1, else: 0)
+          }
+
+        {:error, reason} ->
+          %{s | errors: s.errors + 1, last_error: inspect(reason)}
       end
 
     Map.put(acc, i, s)
@@ -447,12 +580,24 @@ defmodule Beamdash.Bench do
         errors: x.errors + y.errors,
         hist: Map.merge(x.hist, y.hist, fn _bucket, p, q -> p + q end),
         max_us: max(x.max_us, y.max_us),
-        last_error: y.last_error || x.last_error
+        min_us: min_of(x.min_us, y.min_us),
+        sum_us: x.sum_us + y.sum_us,
+        last_error: y.last_error || x.last_error,
+        checks_total: x.checks_total + y.checks_total,
+        checks_passed: x.checks_passed + y.checks_passed,
+        ticks:
+          Map.merge(x.ticks, y.ticks, fn _sec, {c1, e1, t1, m1}, {c2, e2, t2, m2} ->
+            {c1 + c2, e1 + e2, t1 + t2, max(m1, m2)}
+          end)
       }
     end)
   end
 
   ## Results
+
+  defp min_of(nil, y), do: y
+  defp min_of(x, nil), do: x
+  defp min_of(x, y), do: min(x, y)
 
   defp summarize(indexed, acc, elapsed_ms) do
     Enum.map(indexed, fn {step, i} ->
@@ -465,10 +610,59 @@ defmodule Beamdash.Bench do
         ok: s.ok,
         errors: s.errors,
         rps: if(elapsed_ms > 0, do: Float.round(calls * 1000 / elapsed_ms, 1), else: 0.0),
+        error_rate: if(calls > 0, do: Float.round(s.errors * 100 / calls, 2), else: 0.0),
+        min_us: if(sampled?, do: s.min_us, else: nil),
+        avg_us: if(calls > 0, do: round(s.sum_us / calls), else: nil),
         p50_us: percentile(s.hist, 0.50),
+        p90_us: percentile(s.hist, 0.90),
+        p95_us: percentile(s.hist, 0.95),
         p99_us: percentile(s.hist, 0.99),
         max_us: if(sampled?, do: s.max_us, else: nil),
-        last_error: s.last_error
+        last_error: s.last_error,
+        checks_total: s.checks_total,
+        checks_passed: s.checks_passed,
+        check_pct:
+          if(s.checks_total > 0,
+            do: Float.round(s.checks_passed * 100 / s.checks_total, 2),
+            else: nil
+          ),
+        series: series(s.ticks)
+      }
+    end)
+  end
+
+  # Each second of a step's series also carries the workers that were wanted in it: the
+  # fixed count, or the stages' target halfway through the second.
+  defp with_workers(steps, stages, concurrency) do
+    Enum.map(steps, fn step ->
+      series =
+        Enum.map(step.series, fn point ->
+          Map.put(point, :workers, workers_at(point.sec, stages, concurrency))
+        end)
+
+      %{step | series: series}
+    end)
+  end
+
+  defp workers_at(_sec, nil, concurrency), do: concurrency
+  defp workers_at(sec, stages, _concurrency), do: target_at(stages, sec * 1000 + 500)
+
+  # One entry per second from the start to the last second with a call; seconds with no
+  # call are zero, so the graph has no gaps.
+  defp series(ticks) when map_size(ticks) == 0, do: []
+
+  defp series(ticks) do
+    last = ticks |> Map.keys() |> Enum.max()
+
+    Enum.map(0..last, fn sec ->
+      {calls, errors, total, most} = Map.get(ticks, sec, {0, 0, 0, 0})
+
+      %{
+        sec: sec,
+        calls: calls,
+        errors: errors,
+        avg_ms: if(calls > 0, do: Float.round(total / calls / 1000, 2), else: 0.0),
+        max_ms: Float.round(most / 1000, 2)
       }
     end)
   end
@@ -531,10 +725,13 @@ defmodule Beamdash.Bench do
       `"params"` for SQL; `"driver"`, `"args"` for a plugin driver
 
   The JSON fields may hold generators (`Beamdash.Bench.Gen`). `plugin_drivers`
-  is the active plugins' drivers, `[{name, module}]`. Returns `{:ok, phases}`
+  is the active plugins' drivers, `[{name, module}]`. `nodes` lists the connected
+  nodes: an RPC step with `"targets" => "all"` runs on each of them, one phase per
+  node. An RPC step with `"targets" => "round_robin"` is one phase whose calls go to
+  the nodes in turn. Returns `{:ok, phases}`
   for `run_plan/2`, or `{:error, message}` that names the step.
   """
-  def from_plan(steps, node, plugin_drivers \\ []) do
+  def from_plan(steps, node, plugin_drivers \\ [], nodes \\ []) do
     case ordered(steps) do
       [] ->
         {:error, "Add at least one step."}
@@ -546,13 +743,13 @@ defmodule Beamdash.Bench do
         entries
         |> Enum.with_index(1)
         |> Enum.reduce_while({:ok, []}, fn {entry, n}, {:ok, acc} ->
-          case form_phase(entry, node, plugin_drivers) do
-            {:ok, phase} -> {:cont, {:ok, [phase | acc]}}
+          case form_phases(entry, node, plugin_drivers, nodes) do
+            {:ok, phases} -> {:cont, {:ok, [phases | acc]}}
             {:error, message} -> {:halt, {:error, "Step #{n}: #{message}"}}
           end
         end)
         |> case do
-          {:ok, phases} -> {:ok, Enum.reverse(phases)}
+          {:ok, groups} -> {:ok, groups |> Enum.reverse() |> Enum.concat()}
           error -> error
         end
     end
@@ -575,22 +772,192 @@ defmodule Beamdash.Bench do
     end
   end
 
-  defp form_phase(entry, node, drivers) do
+  # An RPC step sent to all connected nodes is one phase per node, run one after another.
+  # Round robin is one phase whose calls take the nodes in turn.
+  defp form_phases(entry, node, drivers, nodes) do
+    if round_robin?(entry, nodes) do
+      with {:ok, phase} <- form_phase(entry, node, drivers, false, nodes), do: {:ok, [phase]}
+    else
+      targets = targets(entry, node, nodes)
+      multi? = length(targets) > 1
+
+      targets
+      |> Enum.reduce_while({:ok, []}, fn target, {:ok, acc} ->
+        case form_phase(entry, target, drivers, multi?) do
+          {:ok, phase} -> {:cont, {:ok, [phase | acc]}}
+          error -> {:halt, error}
+        end
+      end)
+      |> case do
+        {:ok, phases} -> {:ok, Enum.reverse(phases)}
+        error -> error
+      end
+    end
+  end
+
+  defp round_robin?(%{"type" => "rpc", "targets" => "round_robin"}, [_ | _]), do: true
+  defp round_robin?(_entry, _nodes), do: false
+
+  defp rotate(step, nil), do: step
+
+  defp rotate(step, nodes),
+    do: Map.merge(step, %{nodes: nodes, rotor: :atomics.new(1, signed: false)})
+
+  defp targets(%{"type" => "rpc", "targets" => "all"}, _node, [_ | _] = nodes), do: nodes
+  defp targets(_entry, node, _nodes), do: [node]
+
+  # `rotation` is the connected nodes of a round robin step (nil otherwise)
+  defp form_phase(entry, node, drivers, multi?, rotation \\ nil) do
     with {:ok, opts} <- step_opts(entry),
-         {:ok, step} <- form_step(entry, node, drivers) do
+         {:ok, step} <- form_step(entry, node, drivers),
+         :ok <- check_threshold_needs_check(opts, step) do
+      step = rotate(step, rotation)
+
       label = String.trim(entry["label"] || "")
+
+      label =
+        cond do
+          not multi? -> label
+          label == "" -> "#{step.label} on #{node}"
+          true -> "#{label} on #{node}"
+        end
+
       opts = if label == "", do: opts, else: Keyword.put(opts, :label, label)
       {:ok, phase(step, opts)}
     end
   end
 
+  # A minimum check rate on a step with no check could never be met
+  defp check_threshold_needs_check(opts, step) do
+    cond do
+      is_nil(get_in(opts, [:thresholds, :check_pct])) ->
+        :ok
+
+      is_binary(Map.get(step, :check)) ->
+        :ok
+
+      true ->
+        {:error, "Min checks needs a check: set Check on this step, or leave Min checks blank."}
+    end
+  end
+
   defp step_opts(entry) do
+    with {:ok, stages} <- form_stages(entry["stages"]),
+         {:ok, shape} <- form_shape(stages, entry),
+         {:ok, p95_ms} <- optional_whole(entry["max_p95_ms"], 1..600_000, "Max p95 (ms)"),
+         {:ok, error_pct} <- optional_whole(entry["max_errors"], 0..100, "Max errors (%)"),
+         {:ok, check_pct} <- optional_whole(entry["min_checks"], 0..100, "Min checks (%)") do
+      thresholds = %{p95_us: p95_ms && p95_ms * 1000, error_pct: error_pct, check_pct: check_pct}
+      {:ok, shape ++ [thresholds: thresholds]}
+    end
+  end
+
+  # Fixed workers for a duration and an optional rate, or stages that set both
+  defp form_shape(nil, entry) do
     with {:ok, concurrency} <-
            whole(entry["concurrency"], 1..@form_max_concurrency, "Concurrency"),
          {:ok, seconds} <- whole(entry["duration"], 1..@form_max_seconds, "Duration (seconds)"),
          {:ok, rate} <- form_rate(entry["rate"]) do
       {:ok, [concurrency: concurrency, duration_ms: seconds * 1000] ++ rate}
     end
+  end
+
+  defp form_shape(stages, entry) do
+    if String.trim(entry["rate"] || "") == "" do
+      peak = stages |> Enum.map(&elem(&1, 1)) |> Enum.max()
+      total = stages |> Enum.map(&elem(&1, 0)) |> Enum.sum()
+      {:ok, [concurrency: peak, duration_ms: total, stages: stages]}
+    else
+      {:error, "Stages cannot be combined with a rate: leave Rate blank."}
+    end
+  end
+
+  # "10:5 30:20" is 10 seconds ramping to 5 workers, then 30 seconds ramping to 20.
+  # Blank means no stages. The total is in milliseconds, as the stages list is.
+  defp form_stages(value) do
+    case String.split(String.trim(value || ""), ~r/[\s,]+/, trim: true) do
+      [] ->
+        {:ok, nil}
+
+      parts ->
+        parsed = Enum.map(parts, &parse_stage/1)
+
+        cond do
+          Enum.any?(parsed, &(&1 == :error)) ->
+            {:error, "Stages look like 10:5 30:20 (seconds:workers), separated by spaces."}
+
+          Enum.any?(parsed, fn {s, w} ->
+            s < 1 or s > @form_max_seconds or w > @form_max_concurrency
+          end) ->
+            {:error,
+             "Each stage is 1 to #{@form_max_seconds} seconds and 0 to #{@form_max_concurrency} workers."}
+
+          Enum.sum(Enum.map(parsed, &elem(&1, 0))) > @form_max_seconds ->
+            {:error, "Stages can run #{@form_max_seconds} seconds in all."}
+
+          Enum.all?(parsed, fn {_s, w} -> w == 0 end) ->
+            {:error, "At least one stage needs workers above 0."}
+
+          true ->
+            {:ok, Enum.map(parsed, fn {s, w} -> {s * 1000, w} end)}
+        end
+    end
+  end
+
+  defp parse_stage(part) do
+    case Regex.run(~r/\A(\d+):(\d+)\z/, part) do
+      [_, s, w] -> {String.to_integer(s), String.to_integer(w)}
+      _ -> :error
+    end
+  end
+
+  # A blank form field means no limit
+  defp optional_whole(value, range, name) do
+    if String.trim(value || "") == "",
+      do: {:ok, nil},
+      else: whole(value, range, name)
+  end
+
+  # Each limit a step set, checked against the step's numbers: name, pass or fail, and
+  # the value it reached, as text. A p95 with no calls at all counts as a fail.
+  defp judge(thresholds, step) do
+    [
+      p95_check(thresholds[:p95_us], step),
+      error_check(thresholds[:error_pct], step),
+      check_check(thresholds[:check_pct], step)
+    ]
+    |> Enum.reject(&is_nil/1)
+  end
+
+  # A step with no checks has no pass rate, so a minimum on it fails
+  defp check_check(nil, _step), do: nil
+
+  defp check_check(min_pct, step) do
+    %{
+      name: "checks >= #{min_pct}%",
+      pass: step.check_pct != nil and step.check_pct >= min_pct,
+      actual: if(step.check_pct, do: "#{step.check_pct}%", else: "–")
+    }
+  end
+
+  defp p95_check(nil, _step), do: nil
+
+  defp p95_check(limit_us, step) do
+    %{
+      name: "p(95) <= #{div(limit_us, 1000)}ms",
+      pass: step.p95_us != nil and step.p95_us <= limit_us,
+      actual: if(step.p95_us, do: "#{Float.round(step.p95_us / 1000, 2)}ms", else: "–")
+    }
+  end
+
+  defp error_check(nil, _step), do: nil
+
+  defp error_check(limit_pct, step) do
+    %{
+      name: "errors <= #{limit_pct}%",
+      pass: step.error_rate <= limit_pct,
+      actual: "#{step.error_rate}%"
+    }
   end
 
   # Blank means closed loop: each worker goes as fast as its calls return.
@@ -624,26 +991,113 @@ defmodule Beamdash.Bench do
     method = Map.get(@methods, entry["method"] || "get", :get)
 
     with :ok <- if(url == "", do: {:error, "Enter the HTTP URL."}, else: :ok),
-         {:ok, expect} <- form_expect(entry["expect"]) do
-      body = form_body(entry["body"])
-      build(fn -> http(method, url, body: body, expect: expect) end)
+         {:ok, expect} <- form_expect(entry["expect"]),
+         media = form_media(entry["media_type"]),
+         {:ok, headers} <- form_headers(entry["headers"]),
+         {headers, media} = take_content_type(headers, media, method, entry["body"]),
+         {:ok, body} <- form_body(entry["body"], media, method) do
+      check = String.trim(entry["check"] || "")
+      check = if check == "", do: nil, else: check
+
+      build(fn ->
+        http(method, url,
+          body: body,
+          expect: expect,
+          check: check,
+          content_type: media,
+          headers: headers
+        )
+      end)
     end
   end
 
-  # JSON with generators is kept as a term, so its generators are drawn per
-  # call; any other body is sent as the text typed.
-  defp form_body(text) do
+  # The header rows of the form: a map keyed by row index. A name must be a valid token and a
+  # value may not hold a line break, so a bad row is reported rather than sent.
+  @header_name ~r/\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/
+  defp form_headers(rows) when is_map(rows) do
+    rows
+    |> Enum.sort_by(fn {key, _} -> index(key) end)
+    |> Enum.map(fn {_key, row} -> row end)
+    |> Enum.filter(&is_map/1)
+    |> Enum.map(&{text(&1["name"]), text(&1["value"])})
+    |> Enum.reject(fn {name, value} -> name == "" and value == "" end)
+    |> Enum.with_index(1)
+    |> Enum.reduce_while({:ok, []}, fn {{name, value}, n}, {:ok, acc} ->
+      cond do
+        not Regex.match?(@header_name, name) ->
+          {:halt, {:error, "Header #{n}: \"#{name}\" is not a valid header name."}}
+
+        String.contains?(value, ["\r", "\n"]) ->
+          {:halt, {:error, "Header #{n}: the value has a line break."}}
+
+        true ->
+          {:cont, {:ok, [{name, value} | acc]}}
+      end
+    end)
+    |> case do
+      {:ok, headers} -> {:ok, Enum.reverse(headers)}
+      error -> error
+    end
+  end
+
+  defp form_headers(_rows), do: {:ok, []}
+
+  # A Content-Type row sets the media type of a body, so it is not sent twice. With no body
+  # it stays a plain header, so the server still gets the type the user typed.
+  defp take_content_type(headers, media, method, body) when method in [:post, :put, :patch] do
+    {types, rest} =
+      Enum.split_with(headers, fn {name, _} -> String.downcase(name) == "content-type" end)
+
+    case {types, text(body)} do
+      {[{_, type} | _], present} when type != "" and present != "" -> {rest, type}
+      _ -> {headers, media}
+    end
+  end
+
+  defp take_content_type(headers, media, _method, _body), do: {headers, media}
+
+  # A value from the form is text; anything else (a client sending a map) counts as empty
+  defp text(value) when is_binary(value), do: String.trim(value)
+  defp text(_value), do: ""
+
+  # The media types the form offers, as {value, label}; a value not in the list is JSON
+  def media_types,
+    do: [
+      {"application/json", "JSON"},
+      {"text/plain", "Text"},
+      {"application/xml", "XML"},
+      {"application/x-www-form-urlencoded", "Form (URL encoded)"}
+    ]
+
+  defp form_media(value) do
+    if value in Enum.map(media_types(), &elem(&1, 0)), do: value, else: "application/json"
+  end
+
+  # JSON with generators is kept as a term, so its generators are drawn per call. A JSON
+  # media type must hold valid JSON, so a mistake is reported rather than sent; other media
+  # types send the text as typed.
+  defp form_body(text, media, method) do
     case String.trim(text || "") do
       "" ->
-        nil
+        {:ok, nil}
+
+      # a method without a body gets its text as typed, and http/3 refuses it
+      body when method not in [:post, :put, :patch] ->
+        {:ok, body}
 
       body ->
         case Jason.decode(body) do
           {:ok, term} when is_map(term) or is_list(term) ->
-            if Gen.dynamic?(term), do: term, else: body
+            {:ok, if(Gen.dynamic?(term), do: term, else: body)}
 
-          _ ->
-            body
+          {:ok, _scalar} ->
+            {:ok, body}
+
+          {:error, error} when media == "application/json" ->
+            {:error, "The body is not valid JSON: #{Exception.message(error)}"}
+
+          {:error, _} ->
+            {:ok, body}
         end
     end
   end

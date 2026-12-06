@@ -14,8 +14,9 @@ defmodule Beamdash.BenchLiveTest do
         private: %{lifecycle: %Lifecycle{}, live_temp: %{}}
       })
 
-    {:ok, socket} = BenchLive.mount(%{}, %{}, socket)
-    Phoenix.Component.assign(socket, :conn, conn)
+    # as the Console page nests it: the server comes from the session
+    {:ok, socket} = BenchLive.mount(%{}, %{"server" => conn.server}, socket)
+    Phoenix.Component.assign(socket, status: conn.status, node: conn.node)
   end
 
   # the same keys as Beamdash.Test.Fixture.with_conn/1, so the header can render
@@ -51,6 +52,16 @@ defmodule Beamdash.BenchLiveTest do
   }
 
   # The form's params for a scenario of the given steps (each a map of overrides).
+  defp open_run(socket, id) do
+    {:noreply, socket} = BenchLive.handle_event("show_run", %{"id" => id}, socket)
+    socket
+  end
+
+  defp close_run(socket) do
+    {:noreply, socket} = BenchLive.handle_event("close_run", %{}, socket)
+    socket
+  end
+
   defp plan_params(steps \\ [%{}]) do
     %{
       "steps" =>
@@ -242,18 +253,74 @@ defmodule Beamdash.BenchLiveTest do
       page = html(socket)
 
       assert page =~ ~s(id="bench-form")
+      # step 1 is the open one: its own fields only
       assert page =~ ~s(name="steps[0][type]")
-      assert page =~ ~s(name="steps[1][method]")
-      # each type shows only its own fields
       assert page =~ ~s(name="steps[0][module]")
       refute page =~ ~s(name="steps[0][url]")
-      assert page =~ ~s(name="steps[2][query]")
-      refute page =~ ~s(name="steps[2][module]")
-      # no plugin driver is loaded in the test, so the step says so
-      assert page =~ "No active plugin provides a bench driver"
+      # the other steps show as text; their values still travel with the form
+      refute page =~ ~s(<select name="steps[1][method]")
+      assert page =~ ~s(type="hidden" name="steps[1][method]")
+      assert page =~ "HTTP POST http://x/y"
+      assert page =~ "PostgreSQL no query"
+      assert page =~ "Plugin driver none picked"
       assert page =~ ~s(id="bench-step-3")
       assert page =~ ~s(id="bench-run")
       assert page =~ "Run scenario"
+
+      # opening the plugin step shows its driver field, and says that none is loaded
+      {:noreply, socket} = BenchLive.handle_event("edit_step", %{"index" => "3"}, socket)
+      page = html(socket)
+      refute page =~ "Plugin driver none picked"
+      assert page =~ "No active plugin provides a bench driver"
+    end
+
+    test "only the open step shows its fields; the others show as text with an Edit button" do
+      socket = socket(connected())
+
+      {:noreply, socket} =
+        BenchLive.handle_event(
+          "change",
+          plan_params([
+            %{"type" => "rpc"},
+            %{"type" => "http", "method" => "get", "url" => "http://a"}
+          ]),
+          socket
+        )
+
+      assert socket.assigns.editing == 0
+      page = html(socket)
+      assert page =~ ~s(name="steps[0][module]")
+      refute page =~ ~s(type="url" name="steps[1][url]")
+      assert page =~ ~s(aria-label="Edit step 2")
+
+      {:noreply, socket} = BenchLive.handle_event("edit_step", %{"index" => "1"}, socket)
+      assert socket.assigns.editing == 1
+      page = html(socket)
+      assert page =~ ~s(type="url" name="steps[1][url]")
+      refute page =~ ~s(type="text" name="steps[0][module]")
+      assert page =~ ~s(aria-label="Edit step 1")
+    end
+
+    test "a step that is not in the list cannot be opened" do
+      socket = socket(connected())
+      {:noreply, same} = BenchLive.handle_event("edit_step", %{"index" => "5"}, socket)
+      assert same.assigns.editing == 0
+    end
+
+    test "adding a step opens it; removing the open step opens the step that takes its place" do
+      socket = socket(connected())
+      {:noreply, socket} = BenchLive.handle_event("add_step", %{}, socket)
+      {:noreply, socket} = BenchLive.handle_event("add_step", %{}, socket)
+      assert socket.assigns.editing == 2
+
+      {:noreply, socket} = BenchLive.handle_event("edit_step", %{"index" => "0"}, socket)
+      {:noreply, socket} = BenchLive.handle_event("remove_step", %{"index" => "0"}, socket)
+      assert socket.assigns.editing == 0
+      assert length(socket.assigns.steps) == 2
+
+      {:noreply, socket} = BenchLive.handle_event("edit_step", %{"index" => "1"}, socket)
+      {:noreply, socket} = BenchLive.handle_event("remove_step", %{"index" => "0"}, socket)
+      assert socket.assigns.editing == 0
     end
 
     test "the Configure tab holds the form, and the Help tab holds the usage" do
@@ -319,108 +386,78 @@ defmodule Beamdash.BenchLiveTest do
       socket
     end
 
-    test "a local function is neither listed nor picked: an RPC call reaches exports only" do
-      socket =
-        socket(connected())
-        |> with_modules()
-        |> rpc_step(%{"module" => "lists", "function" => ""})
+    test "a local function is not listed: an RPC call reaches exports only" do
+      page = socket(connected()) |> with_modules() |> rpc_step(%{"module" => "lists"}) |> html()
 
-      page = html(socket)
-
-      refute page =~ ~s(phx-value-fun="helper")
-      assert page =~ ~s(phx-value-fun="map")
-
-      {:noreply, same} =
-        BenchLive.handle_event("pick_function", %{"index" => "0", "fun" => "helper"}, socket)
-
-      assert hd(same.assigns.steps)["function"] == ""
+      assert page =~ ~s(<input type="text" name="steps[0][function]")
+      assert page =~ ~s(id="bench-function-0")
+      assert page =~ ~s(&quot;map&quot;)
+      refute page =~ ~s(&quot;helper&quot;)
     end
 
-    test "an Erlang module with a capital is not offered, since the form would write it as Elixir" do
-      socket = socket(connected()) |> with_modules() |> rpc_step(%{"module" => "Fo"})
-      refute html(socket) =~ ~s(phx-value-mod="Foo")
+    test "the module dropdown lists the loaded modules by their form names" do
+      page = socket(connected()) |> with_modules() |> rpc_step(%{}) |> html()
 
-      {:noreply, same} =
-        BenchLive.handle_event("pick_module", %{"index" => "0", "mod" => "Foo"}, socket)
-
-      assert hd(same.assigns.steps)["module"] == "Fo"
+      assert page =~ ~s(<input type="text" name="steps[0][module]")
+      assert page =~ ~s(id="bench-module-0")
+      assert page =~ ~s(&quot;lists&quot;)
+      # an Elixir module is written without its prefix
+      assert page =~ ~s(&quot;Enum&quot;)
+      refute page =~ ~s(&quot;Elixir.Enum&quot;)
+      # an Erlang module with a capital, or named Elixir.foo, would not read back the same
+      refute page =~ ~s(&quot;Foo&quot;)
+      refute page =~ ~s(&quot;Elixir.foo&quot;)
+      refute page =~ ~s(&quot;foo&quot;)
     end
 
-    test "an Erlang module named Elixir.foo is offered under its own name" do
-      socket = socket(connected()) |> with_modules() |> rpc_step(%{"module" => "Elixir.f"})
-      page = html(socket)
+    test "a module the node has not loaded is kept as typed, and its functions are not offered" do
+      page = socket(connected()) |> with_modules() |> rpc_step(%{"module" => "nope"}) |> html()
 
-      # not offered: the name the form would read back would not be the same module
-      refute page =~ ~s(phx-value-mod="Elixir.foo")
-      refute page =~ ~s(phx-value-mod="foo")
+      assert page =~ ~s(value="nope")
+      assert page =~ ~s(placeholder="Type a function name")
+      refute page =~ ~s(&quot;helper&quot;)
     end
 
-    test "a typed module lists the loaded modules that match" do
-      socket = socket(connected()) |> with_modules() |> rpc_step(%{"module" => "lis"})
-      page = html(socket)
+    test "an Erlang module with a capital that is not loaded is not offered as an option" do
+      page = socket(connected()) |> with_modules() |> rpc_step(%{"module" => "Fo"}) |> html()
 
-      assert page =~ ~s(phx-value-mod="lists")
-      refute page =~ ~s(phx-value-mod="Enum")
+      refute page =~ ~s(&quot;Foo&quot;)
+      assert page =~ ~s(value="Fo")
     end
 
-    test "an Elixir module is listed and picked without its Elixir. prefix" do
-      socket = socket(connected()) |> with_modules() |> rpc_step(%{"module" => "Enu"})
-      assert html(socket) =~ ~s(phx-value-mod="Enum")
+    test "once the module is loaded, its functions are listed as dropdown options" do
+      page = socket(connected()) |> with_modules() |> rpc_step(%{"module" => "lists"}) |> html()
 
-      {:noreply, picked} =
-        BenchLive.handle_event("pick_module", %{"index" => "0", "mod" => "Enum"}, socket)
-
-      assert hd(picked.assigns.steps)["module"] == "Enum"
-    end
-
-    test "picking a module sets it and clears the function" do
-      socket = socket(connected()) |> with_modules() |> rpc_step(%{"function" => "seq"})
-
-      {:noreply, picked} =
-        BenchLive.handle_event("pick_module", %{"index" => "0", "mod" => "lists"}, socket)
-
-      assert %{"module" => "lists", "function" => ""} = hd(picked.assigns.steps)
-    end
-
-    test "a module the node has not loaded is not picked" do
-      socket =
-        socket(connected())
-        |> with_modules()
-        |> rpc_step(%{"module" => "lists", "function" => ""})
-
-      {:noreply, same} =
-        BenchLive.handle_event("pick_module", %{"index" => "0", "mod" => "nope"}, socket)
-
-      assert hd(same.assigns.steps)["module"] == "lists"
-    end
-
-    test "once the module is loaded, its functions are listed, and a pick sets the function" do
-      socket =
-        socket(connected())
-        |> with_modules()
-        |> rpc_step(%{"module" => "lists", "function" => ""})
-
-      page = html(socket)
-
-      assert page =~ ~s(phx-value-fun="seq")
+      assert page =~ ~s(id="bench-function-0")
+      assert page =~ ~s(&quot;seq&quot;)
       assert page =~ "seq/2"
-
-      {:noreply, picked} =
-        BenchLive.handle_event("pick_function", %{"index" => "0", "fun" => "seq"}, socket)
-
-      assert hd(picked.assigns.steps)["function"] == "seq"
     end
 
-    test "a function the module does not have is not picked" do
+    test "a function the module does not have is kept, as an option of its own" do
+      page =
+        socket(connected())
+        |> with_modules()
+        |> rpc_step(%{"module" => "lists"})
+        |> rpc_step(%{"module" => "lists", "function" => "nope"})
+        |> html()
+
+      assert page =~ ~s(value="nope")
+    end
+
+    test "changing the module clears the function; keeping the module keeps it" do
       socket =
         socket(connected())
         |> with_modules()
-        |> rpc_step(%{"module" => "lists", "function" => ""})
+        |> rpc_step(%{"module" => "lists"})
+        |> rpc_step(%{"module" => "lists", "function" => "seq"})
 
-      {:noreply, same} =
-        BenchLive.handle_event("pick_function", %{"index" => "0", "fun" => "nope"}, socket)
+      assert hd(socket.assigns.steps)["function"] == "seq"
 
-      assert hd(same.assigns.steps)["function"] == ""
+      kept = rpc_step(socket, %{"module" => "lists", "function" => "seq"})
+      assert hd(kept.assigns.steps)["function"] == "seq"
+
+      changed = rpc_step(socket, %{"module" => "Enum", "function" => "seq"})
+      assert hd(changed.assigns.steps)["function"] == ""
     end
   end
 
@@ -500,6 +537,10 @@ defmodule Beamdash.BenchLiveTest do
                loaded.assigns.steps
 
       assert loaded.assigns.loaded == "warm up"
+      # the loaded steps show as text: no step is open for editing
+      assert loaded.assigns.editing == nil
+      refute html(loaded) =~ ~s(<select name="steps[0][type]")
+      assert html(loaded) =~ "RPC"
     end
 
     test "a load of an id the page did not list is refused" do
@@ -521,6 +562,268 @@ defmodule Beamdash.BenchLiveTest do
 
       assert same.assigns.error == "A scenario name is at most 60 characters."
       assert same.assigns.scenarios == []
+    end
+  end
+
+  describe "closing a loaded scenario" do
+    test "the close icon starts a new scenario: one blank step, open, with no name" do
+      page =
+        Phoenix.Component.assign(socket(connected()),
+          steps: [Map.merge(@step, %{"type" => "rpc"}), Map.merge(@step, %{"type" => "rpc"})],
+          editing: nil,
+          loaded: "nightly",
+          scenario_name: "nightly",
+          error: nil
+        )
+
+      assert html(page) =~ ~s(aria-label="Close this scenario and start a new one")
+
+      {:noreply, page} = BenchLive.handle_event("close_scenario", %{}, page)
+
+      assert page.assigns.loaded == nil
+      assert page.assigns.scenario_name == ""
+      assert page.assigns.editing == 0
+      assert [%{"type" => "rpc", "targets" => "active"}] = page.assigns.steps
+      refute html(page) =~ ~s(aria-label="Close this scenario and start a new one")
+    end
+
+    test "a new scenario that is not saved or loaded has no close icon" do
+      page = socket(connected())
+      assert page.assigns.loaded == nil
+      refute html(page) =~ ~s(aria-label="Close this scenario and start a new one")
+    end
+  end
+
+  describe "request headers" do
+    test "an HTTP step shows its header rows, and a closed step keeps them in hidden inputs" do
+      socket = socket(connected())
+      headers = %{"0" => %{"name" => "X-Id", "value" => "7"}}
+
+      {:noreply, socket} =
+        BenchLive.handle_event(
+          "change",
+          plan_params([
+            %{"type" => "http", "method" => "get", "url" => "http://x/y", "headers" => headers},
+            %{"type" => "http", "method" => "get", "url" => "http://x/z", "headers" => headers}
+          ]),
+          socket
+        )
+
+      page = html(socket)
+
+      # step 1 is open: its rows are inputs, with a remove and an add button
+      assert page =~ ~s(name="steps[0][headers][0][name]")
+      assert page =~ ~s(value="X-Id")
+      assert page =~ ~s(phx-click="remove_header")
+      assert page =~ ~s(phx-click="add_header")
+      # step 2 is closed: its rows travel with the form as hidden inputs
+      assert page =~ ~s(type="hidden" name="steps[1][headers][0][name]")
+      assert page =~ ~s(type="hidden" name="steps[1][headers][0][value]")
+    end
+
+    test "add and remove keep the other rows' keys, and a bad step index changes nothing" do
+      page = Phoenix.Component.assign(socket(connected()), steps: [@step], editing: 0, error: nil)
+
+      {:noreply, page} = BenchLive.handle_event("add_header", %{"index" => "0"}, page)
+      {:noreply, page} = BenchLive.handle_event("add_header", %{"index" => "0"}, page)
+      assert [%{"headers" => headers}] = page.assigns.steps
+      assert headers |> Map.keys() |> Enum.sort() == ["0", "1"]
+
+      {:noreply, page} =
+        BenchLive.handle_event("remove_header", %{"index" => "0", "row" => "0"}, page)
+
+      assert [%{"headers" => headers}] = page.assigns.steps
+      assert Map.keys(headers) == ["1"]
+
+      {:noreply, page} = BenchLive.handle_event("add_header", %{"index" => "0"}, page)
+      assert [%{"headers" => headers}] = page.assigns.steps
+      assert headers |> Map.keys() |> Enum.sort() == ["1", "2"]
+
+      before = page.assigns.steps
+      {:noreply, page} = BenchLive.handle_event("add_header", %{"index" => "9"}, page)
+      assert page.assigns.steps == before
+    end
+  end
+
+  describe "import curl" do
+    test "Import curl fills the step's method, URL, headers and body from the command" do
+      command = "curl -X PUT http://x/y -H 'X-A: 1' -d 'hi'"
+
+      page =
+        Phoenix.Component.assign(socket(connected()),
+          steps: [Map.merge(@step, %{"type" => "http", "curl" => command})],
+          editing: 0,
+          error: nil
+        )
+
+      {:noreply, page} = BenchLive.handle_event("import_curl", %{"index" => "0"}, page)
+
+      assert [step] = page.assigns.steps
+
+      assert %{"method" => "put", "url" => "http://x/y", "body" => "hi", "curl" => ^command} =
+               step
+
+      assert step["headers"] == %{"0" => %{"name" => "X-A", "value" => "1"}}
+      assert page.assigns.error == nil
+    end
+
+    test "a command that cannot be read is reported by its step, and the step is kept" do
+      page =
+        Phoenix.Component.assign(socket(connected()),
+          steps: [
+            Map.merge(@step, %{
+              "type" => "http",
+              "url" => "http://keep/",
+              "curl" => "curl -F a=1 http://x/"
+            })
+          ],
+          editing: 0,
+          error: nil
+        )
+
+      {:noreply, page} = BenchLive.handle_event("import_curl", %{"index" => "0"}, page)
+
+      assert page.assigns.error == "Step 1: curl option -F is not supported."
+      assert [%{"url" => "http://keep/"}] = page.assigns.steps
+    end
+
+    test "the import button and the curl box are on an HTTP step" do
+      socket = socket(connected())
+
+      {:noreply, socket} =
+        BenchLive.handle_event(
+          "change",
+          plan_params([%{"type" => "http", "url" => "http://x/"}]),
+          socket
+        )
+
+      page = html(socket)
+      assert page =~ ~s(phx-click="http_panel")
+      refute page =~ ~s(name="steps[0][curl]")
+    end
+
+    test "Import curl shows the curl box, and Context shows the media type and body" do
+      socket = socket(connected())
+
+      {:noreply, socket} =
+        BenchLive.handle_event(
+          "change",
+          plan_params([
+            %{"type" => "http", "method" => "post", "url" => "http://x/", "panel" => "curl"}
+          ]),
+          socket
+        )
+
+      page = html(socket)
+      assert page =~ ~s(name="steps[0][curl]")
+      assert page =~ ~s(phx-click="import_curl")
+      refute page =~ ~s(name="steps[0][body]")
+
+      {:noreply, socket} =
+        BenchLive.handle_event("http_panel", %{"index" => "0", "panel" => "context"}, socket)
+
+      assert [%{"panel" => "context"}] = socket.assigns.steps
+      page = html(socket)
+      assert page =~ ~s(name="steps[0][body]")
+      assert page =~ ~s(name="steps[0][media_type]")
+      refute page =~ ~s(name="steps[0][curl]")
+    end
+
+    test "a panel name that is neither is ignored" do
+      socket = socket(connected())
+      before = socket.assigns.steps
+
+      assert {:noreply, socket} =
+               BenchLive.handle_event("http_panel", %{"index" => "0", "panel" => "other"}, socket)
+
+      assert socket.assigns.steps == before
+    end
+  end
+
+  describe "run history details" do
+    defp history_run(id, phases) do
+      %{
+        id: id,
+        at: 1_700_000_000_000,
+        node: "n@h",
+        data: %{"elapsed_ms" => 2000, "phases" => phases}
+      }
+    end
+
+    defp series_of(values) do
+      Enum.with_index(values, fn calls, sec ->
+        %{"sec" => sec, "calls" => calls, "errors" => 0, "avg_ms" => 2.5, "max_ms" => 4.0}
+      end)
+    end
+
+    test "a history row opens the run's details with a chart per phase, and Close shuts them" do
+      phase = %{
+        "label" => "sleep",
+        "workers" => 2,
+        "rate" => nil,
+        "ok" => 30,
+        "errors" => 0,
+        "p99_us" => 3000,
+        "series" => series_of([10, 20])
+      }
+
+      socket =
+        socket(connected())
+        |> Phoenix.Component.assign(recent: [history_run(7, [phase])])
+
+      page = html(socket)
+      assert page =~ ~s(phx-value-id="7")
+      refute page =~ ~s(id="bench-run-dialog")
+
+      socket = open_run(socket, "7")
+      page = html(socket)
+      assert page =~ ~s(id="bench-run-dialog")
+      assert page =~ "1. sleep"
+      assert page =~ "Calls per second"
+      assert page =~ "Latency per second (ms)"
+      assert page =~ ~s(points="0.0,)
+      # the k6-style summary, with dashes for the numbers an old run does not have
+      assert page =~ "call duration"
+      assert page =~ "avg=–"
+
+      socket = close_run(socket)
+      refute html(socket) =~ ~s(id="bench-run-dialog")
+    end
+
+    test "a run with a failed threshold is marked on its history row and in its summary" do
+      phase = %{
+        "label" => "sleep",
+        "workers" => 1,
+        "rate" => nil,
+        "ok" => 5,
+        "errors" => 0,
+        "thresholds" => [%{"name" => "p(95) <= 1ms", "pass" => false, "actual" => "20ms"}]
+      }
+
+      socket = socket(connected()) |> Phoenix.Component.assign(recent: [history_run(4, [phase])])
+      assert html(socket) =~ "thresholds failed"
+
+      socket = open_run(socket, "4")
+      assert html(socket) =~ "✗ p(95) &lt;= 1ms (20ms)" or html(socket) =~ "✗ p(95) <= 1ms (20ms)"
+    end
+
+    test "a run the page does not list is not opened" do
+      socket = socket(connected()) |> Phoenix.Component.assign(recent: [history_run(7, [])])
+      {:noreply, same} = BenchLive.handle_event("show_run", %{"id" => "99"}, socket)
+      assert same.assigns.run_detail == nil
+    end
+
+    test "a run saved before graphs were kept says so, without charts" do
+      phase = %{"label" => "old", "workers" => 1, "rate" => 5, "ok" => 3, "errors" => 0}
+
+      socket =
+        socket(connected())
+        |> Phoenix.Component.assign(recent: [history_run(3, [phase])])
+
+      socket = open_run(socket, "3")
+      page = html(socket)
+      assert page =~ "saved before graphs were kept"
+      refute page =~ "Calls per second"
     end
   end
 
@@ -563,6 +866,171 @@ defmodule Beamdash.BenchLiveTest do
       assert phase["ok"] > 0
 
       assert [%{node: ^node}] = done.assigns.recent
+    end
+
+    test "a run can be deleted from the history; deleting the open run closes its details" do
+      Beamdash.Store.record(:bench, [
+        %{
+          at: System.os_time(:millisecond),
+          node: "n@h",
+          data: %{"elapsed_ms" => 1, "phases" => []}
+        }
+      ])
+
+      [%{id: id} = run] = Beamdash.Store.query(:bench)
+      socket = socket(connected()) |> Phoenix.Component.assign(recent: [run], run_detail: run)
+
+      assert {:noreply, socket} =
+               BenchLive.handle_event("delete_run", %{"id" => to_string(id)}, socket)
+
+      assert Beamdash.Store.query(:bench) == []
+      assert socket.assigns.recent == []
+      assert socket.assigns.run_detail == nil
+    end
+
+    test "a delete of a run the page does not list is ignored" do
+      Beamdash.Store.record(:bench, [
+        %{
+          at: System.os_time(:millisecond),
+          node: "n@h",
+          data: %{"elapsed_ms" => 1, "phases" => []}
+        }
+      ])
+
+      assert {:noreply, _} =
+               BenchLive.handle_event("delete_run", %{"id" => "999999"}, socket(connected()))
+
+      assert [_] = Beamdash.Store.query(:bench)
+    end
+  end
+
+  describe "run progress" do
+    test "a running scenario shows its phase, and the bar moves on each tick until the run ends" do
+      ref = make_ref()
+      socket = socket(connected())
+
+      socket = %{
+        socket
+        | assigns: Map.merge(socket.assigns, %{running: true, run_ref: ref, run_mon: make_ref()})
+      }
+
+      assert {:noreply, socket} =
+               BenchLive.handle_info({:beamdash_bench_phase, ref, 2, 3, "checkout", 4000}, socket)
+
+      assert %{n: 2, total: 3, label: "checkout", elapsed_ms: 0, percent: 0} =
+               socket.assigns.progress
+
+      # two seconds into a four-second phase: half way, and the next tick is scheduled
+      started = System.monotonic_time(:millisecond) - 2000
+
+      socket = %{
+        socket
+        | assigns:
+            Map.put(socket.assigns, :progress, %{socket.assigns.progress | started: started})
+      }
+
+      assert {:noreply, socket} = BenchLive.handle_info({:beamdash_bench_tick, ref}, socket)
+      assert %{elapsed_ms: elapsed, percent: 50} = socket.assigns.progress
+      assert elapsed >= 2000
+      assert_receive {:beamdash_bench_tick, ^ref}, 1_000
+
+      # a phase or tick of an earlier run changes nothing
+      stale = {:beamdash_bench_phase, make_ref(), 1, 1, "old", 1000}
+      assert {:noreply, ^socket} = BenchLive.handle_info(stale, socket)
+
+      assert {:noreply, ^socket} =
+               BenchLive.handle_info({:beamdash_bench_tick, make_ref()}, socket)
+
+      # the run's end clears the bar
+      assert {:noreply, done} =
+               BenchLive.handle_info({:beamdash_bench_done, ref, {:error, "boom"}}, socket)
+
+      assert done.assigns.progress == nil
+      refute done.assigns.running
+    end
+
+    test "a run shows its progress bar at once, before the first phase starts" do
+      socket = socket(connected())
+
+      assert {:noreply, running} = BenchLive.handle_event("run", plan_params(), socket)
+      assert html(running) =~ ~s(id="bench-progress")
+      assert html(running) =~ "Starting…"
+
+      ref = running.assigns.run_ref
+      assert_receive {:beamdash_bench_done, ^ref, _outcome}, 5_000
+    end
+  end
+
+  describe "the scenario name and the open run" do
+    test "loading a scenario fills the name box with the scenario's name" do
+      scenario = %{
+        id: 7,
+        at: System.os_time(:millisecond),
+        node: "n@h",
+        data: %{
+          "name" => "smoke",
+          "steps" => %{"0" => %{"type" => "rpc", "module" => "erlang", "function" => "node"}}
+        }
+      }
+
+      socket = Phoenix.Component.assign(socket(connected()), scenarios: [scenario])
+
+      assert {:noreply, socket} = BenchLive.handle_event("load_scenario", %{"id" => "7"}, socket)
+      assert socket.assigns.scenario_name == "smoke"
+      assert html(socket) =~ ~r/name="name"\s+value="smoke"/
+    end
+  end
+
+  describe "the open run, and saving or deleting scenarios" do
+    setup do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "beamdash_bench_url_#{System.unique_integer([:positive])}_#{System.os_time(:nanosecond)}"
+        )
+
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      start_supervised!(
+        {Beamdash.Store, path: Path.join(dir, "events.sqlite3"), purge_interval: :infinity}
+      )
+
+      :ok
+    end
+
+    test "Format JSON pretty-prints the step's body, and says so when it is not JSON" do
+      page = socket(connected())
+      step = Map.put(@step, "body", ~s({"a":1}))
+      page = Phoenix.Component.assign(page, steps: [step], error: nil)
+
+      {:noreply, page} = BenchLive.handle_event("format_body", %{"index" => "0"}, page)
+      assert [%{"body" => body}] = page.assigns.steps
+      assert body == "{\n  \"a\": 1\n}"
+
+      bad = Phoenix.Component.assign(page, steps: [Map.put(step, "body", "nope")])
+      {:noreply, bad} = BenchLive.handle_event("format_body", %{"index" => "0"}, bad)
+      assert bad.assigns.error =~ "not JSON"
+    end
+
+    test "saving a name again replaces that scenario, and delete removes it" do
+      name = "replace-#{System.unique_integer([:positive])}"
+      page = socket(connected())
+
+      {:noreply, page} = BenchLive.handle_event("save_scenario", %{"name" => name}, page)
+      {:noreply, page} = BenchLive.handle_event("save_scenario", %{"name" => name}, page)
+
+      assert [%{id: id}] = Enum.filter(page.assigns.scenarios, &(&1.data["name"] == name))
+
+      {:noreply, page} =
+        BenchLive.handle_event("delete_scenario", %{"id" => to_string(id)}, page)
+
+      refute Enum.any?(page.assigns.scenarios, &(&1.data["name"] == name))
+    end
+
+    test "a second close with no run open changes nothing" do
+      page = socket(connected())
+      assert {:noreply, same} = BenchLive.handle_event("close_run", %{}, page)
+      assert same.assigns.run_detail == nil
     end
   end
 end

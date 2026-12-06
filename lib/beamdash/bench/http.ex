@@ -5,7 +5,8 @@ defmodule Beamdash.Bench.HTTP do
   The request is ok when the status is in `:expect` (an integer, or a
   range; 2xx by default). Redirects are not followed, so a 3xx counts as
   a failure unless it is expected. Transport errors, timeouts and
-  unexpected statuses are errors. Response bodies are discarded.
+  unexpected statuses are errors. Response bodies are discarded, unless the step has
+  a check: then a body without the check text fails that check, which is not an error.
 
   HTTPS is verified against the system's CA certificates.
   """
@@ -52,8 +53,12 @@ defmodule Beamdash.Bench.HTTP do
     ]
 
     case :httpc.request(method, request, options ++ ssl(url), [body_format: :binary], @profile) do
-      {:ok, {{_, status, _}, _, _}} ->
-        if expected?(status, step.expect), do: :ok, else: {:error, {:status, status}}
+      {:ok, {{_, status, _}, _, body}} ->
+        cond do
+          not expected?(status, step.expect) -> {:error, {:status, status}}
+          is_binary(Map.get(step, :check)) -> {:check, String.contains?(body, step.check)}
+          true -> :ok
+        end
 
       {:error, reason} ->
         {:error, reason}

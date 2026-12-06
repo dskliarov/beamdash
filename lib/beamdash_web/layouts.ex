@@ -181,8 +181,10 @@ defmodule BeamdashWeb.Layouts do
   def header(assigns) do
     ~H"""
     <header class="bar">
-      <h1>beamdash</h1>
+      <h1><a href="/" class="brand">beamdash</a></h1>
+      <%!-- the menus need a connection: without one, only the connection bar shows --%>
       <.nav
+        :if={connection_up?(@conn)}
         active={@active}
         syntax={@syntax}
         plugins={(@conn && @conn[:plugins]) || []}
@@ -714,7 +716,6 @@ defmodule BeamdashWeb.Layouts do
        {"/system", :system, "System", "System", "s"},
        {"/nodes", :nodes, "Nodes", "Nodes", "n"},
        {"/load", :load, "Load", "Load Charts", "l"},
-       {"/bench", :bench, "Bench", "Load scenarios: RPC and HTTP steps", "b"},
        {"/apps", :apps, "Apps", "Applications", "a"},
        {"/modules", :modules, "Modules", "Modules", "u"},
        {"/console", :console, "Console", "Remote console", "e"},
@@ -746,6 +747,8 @@ defmodule BeamdashWeb.Layouts do
   def tab_groups, do: @groups
 
   defp multiple_connections?(conn), do: length((conn && conn[:connections]) || []) > 1
+
+  defp connection_up?(conn), do: match?(%{status: :connected}, conn)
 
   defp visible_groups(compare?) do
     snapshots? = Beamdash.Settings.snapshots_enabled?()

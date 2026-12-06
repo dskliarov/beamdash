@@ -1,0 +1,246 @@
+defmodule Beamdash.Bench.Curl do
+  @moduledoc """
+  Reads a curl command into the fields of an HTTP step on the Bench page.
+
+  The command is split the way a POSIX shell splits it: whitespace separates words, single and
+  double quotes group them, a backslash escapes the next character, and a backslash at the end
+  of a line continues the command. Options that change what is sent are read: the method, the
+  URL, headers, data, JSON, basic auth, the user agent and cookies. Options that would need a
+  file or a second request (`-F`, `-T`, `-G`, data from `@file`) are reported rather than guessed.
+  Other flags (`-s`, `-k`, `-L`, `--compressed`, ...) do not change the request and are ignored.
+  """
+
+  alias Beamdash.Bench
+
+  @valued_flags ~w(-X --request -H --header -d --data --data-raw --data-binary --data-ascii
+                   --json -u --user -A --user-agent -b --cookie --url)
+  # options whose value does not change the request: the value is skipped
+  @skip_value ~w(-o --output -m --max-time -w --write-out --connect-timeout -x --proxy
+                 -e --referer -c --cookie-jar --retry --cacert --cert -E --resolve -K --config)
+  @unsupported ~w(-F --form -T --upload-file --data-urlencode -G --get)
+  @methods ~w(get head post put patch delete)
+
+  @doc """
+  The fields of an HTTP step that the command sets, as the Bench form stores them: `"method"`,
+  `"url"`, `"headers"` (rows keyed by position) and `"body"`. `"media_type"` is set only when
+  the body's type is one the form offers, so a Content-Type row the form cannot show stays a
+  header.
+  """
+  @spec to_step(term()) :: {:ok, map()} | {:error, String.t()}
+  def to_step(text) when is_binary(text) do
+    if String.trim(text) == "" do
+      {:error, "Paste a curl command first."}
+    else
+      with {:ok, command} <- parse(text), do: {:ok, fields(command)}
+    end
+  end
+
+  def to_step(_text), do: {:error, "Paste a curl command first."}
+
+  # --- the command, read into a map ---
+
+  defp parse(text) do
+    words = split(text, nil, []) |> drop_command() |> unattach()
+    state = %{method: nil, url: nil, headers: [], data: [], json: nil, head: false}
+    read(words, state) |> finish()
+  catch
+    {:curl, message} -> {:error, message}
+  end
+
+  defp drop_command(["curl" | rest]), do: rest
+  defp drop_command(words), do: words
+
+  # -XPOST, -HX-A: 1, -d... are read as the flag and its value
+  defp unattach([]), do: []
+
+  # a value after a flag that takes one is kept as it is, even when it starts with a dash
+  defp unattach([flag, value | rest]) when flag in @valued_flags,
+    do: [flag, value | unattach(rest)]
+
+  defp unattach(["-" <> <<k, value::binary>> | rest]) when k in ~c"XHduAb" and value != "",
+    do: ["-" <> <<k>>, value | unattach(rest)]
+
+  defp unattach([word | rest]), do: [word | unattach(rest)]
+
+  defp read([], state), do: state
+
+  defp read([flag | rest], state) when flag in ["-I", "--head"],
+    do: read(rest, %{state | head: true})
+
+  defp read([flag | _rest], _state) when flag in @unsupported,
+    do: throw({:curl, "curl option #{flag} is not supported."})
+
+  defp read([flag | rest], state) when flag in @valued_flags do
+    case rest do
+      [] -> throw({:curl, "curl option #{flag} needs a value."})
+      [value | more] -> read(more, apply_option(state, flag, value))
+    end
+  end
+
+  defp read([flag | rest], state) when flag in @skip_value,
+    do: read(Enum.drop(rest, 1), state)
+
+  # other flags (-s, -k, -L, --compressed, ...) do not change the request
+  defp read(["-" <> _ | rest], state), do: read(rest, state)
+
+  defp read([url | rest], state), do: read(rest, set_url(state, url))
+
+  defp apply_option(state, flag, value) when flag in ["-X", "--request"],
+    do: %{state | method: String.upcase(value)}
+
+  defp apply_option(state, flag, value) when flag in ["-H", "--header"],
+    do: add_header(state, header(value))
+
+  defp apply_option(state, flag, value)
+       when flag in ["-d", "--data", "--data-raw", "--data-binary", "--data-ascii"] do
+    no_file!(value)
+    %{state | data: state.data ++ [value]}
+  end
+
+  defp apply_option(state, "--json", value) do
+    no_file!(value)
+    %{state | json: value}
+  end
+
+  defp apply_option(state, flag, value) when flag in ["-u", "--user"],
+    do: add_header(state, {"Authorization", "Basic " <> Base.encode64(value)})
+
+  defp apply_option(state, flag, value) when flag in ["-A", "--user-agent"],
+    do: add_header(state, {"User-Agent", value})
+
+  defp apply_option(state, flag, value) when flag in ["-b", "--cookie"] do
+    if String.contains?(value, "="),
+      do: add_header(state, {"Cookie", value}),
+      else: throw({:curl, "a cookie file (-b file) is not supported."})
+  end
+
+  defp apply_option(state, "--url", value), do: set_url(state, value)
+
+  defp set_url(%{url: nil} = state, url), do: %{state | url: url}
+  defp set_url(_state, _url), do: throw({:curl, "only one URL is supported."})
+
+  defp add_header(state, header), do: %{state | headers: state.headers ++ [header]}
+
+  defp header(value) do
+    case String.split(value, ":", parts: 2) do
+      [name, content] -> {String.trim(name), String.trim(content)}
+      [name] -> {String.trim(name), ""}
+    end
+  end
+
+  defp no_file!("@" <> _),
+    do: throw({:curl, "data from a file (@file) is not supported."})
+
+  defp no_file!(_value), do: :ok
+
+  defp finish(%{url: nil}), do: {:error, "The curl command has no URL."}
+
+  defp finish(state) do
+    body = body(state)
+    method = (state.method && String.downcase(state.method)) || default_method(state, body)
+
+    if method in @methods,
+      do:
+        {:ok,
+         %{
+           method: method,
+           url: state.url,
+           headers: state.headers,
+           body: body,
+           json: state.json,
+           data: state.data
+         }},
+      else: {:error, "The method #{String.upcase(method)} is not supported."}
+  end
+
+  defp default_method(%{head: true}, _body), do: "head"
+  defp default_method(_state, nil), do: "get"
+  defp default_method(_state, _body), do: "post"
+
+  defp body(%{json: json}) when is_binary(json), do: json
+  defp body(%{data: []}), do: nil
+  defp body(%{data: data}), do: Enum.join(data, "&")
+
+  # --- the fields the form stores ---
+
+  defp fields(%{method: method, url: url, headers: headers, body: body} = command) do
+    declared = content_type(headers)
+
+    media =
+      declared ||
+        cond do
+          command.json -> "application/json"
+          command.data != [] -> "application/x-www-form-urlencoded"
+          true -> nil
+        end
+
+    known? = Enum.any?(Bench.media_types(), fn {value, _name} -> value == media end)
+    body? = body != nil
+
+    # the form shows a known media type as its select, so its Content-Type row is not repeated
+    headers =
+      if body? and known?,
+        do: Enum.reject(headers, &content_type_row?/1),
+        else: headers
+
+    base = %{
+      "method" => method,
+      "url" => url,
+      "headers" => rows(headers),
+      "body" => body || ""
+    }
+
+    if body? and known?, do: Map.put(base, "media_type", media), else: base
+  end
+
+  defp content_type(headers) do
+    case Enum.find(headers, &content_type_row?/1) do
+      {_name, value} -> value |> String.split(";") |> hd() |> String.trim() |> String.downcase()
+      nil -> nil
+    end
+  end
+
+  defp content_type_row?({name, _value}), do: String.downcase(name) == "content-type"
+
+  defp rows(headers) do
+    headers
+    |> Enum.with_index()
+    |> Map.new(fn {{name, value}, i} ->
+      {Integer.to_string(i), %{"name" => name, "value" => value}}
+    end)
+  end
+
+  # --- the shell-like split ---
+
+  defp split(<<>>, cur, acc), do: Enum.reverse(push(cur, acc))
+
+  defp split(<<?\\, ?\n, rest::binary>>, cur, acc), do: split(rest, cur, acc)
+  defp split(<<?\\, ?\r, ?\n, rest::binary>>, cur, acc), do: split(rest, cur, acc)
+  defp split(<<?\\, c, rest::binary>>, cur, acc), do: split(rest, append(cur, <<c>>), acc)
+
+  defp split(<<c, rest::binary>>, cur, acc) when c in [?\s, ?\t, ?\n, ?\r],
+    do: split(rest, nil, push(cur, acc))
+
+  defp split(<<?', rest::binary>>, cur, acc), do: single(rest, cur || "", acc)
+  defp split(<<?", rest::binary>>, cur, acc), do: double(rest, cur || "", acc)
+  defp split(<<c, rest::binary>>, cur, acc), do: split(rest, append(cur, <<c>>), acc)
+
+  defp single(<<?', rest::binary>>, cur, acc), do: split(rest, cur, acc)
+  defp single(<<c, rest::binary>>, cur, acc), do: single(rest, cur <> <<c>>, acc)
+  defp single(<<>>, _cur, _acc), do: throw({:curl, "a single quote is not closed."})
+
+  defp double(<<?", rest::binary>>, cur, acc), do: split(rest, cur, acc)
+  defp double(<<?\\, ?\n, rest::binary>>, cur, acc), do: double(rest, cur, acc)
+
+  defp double(<<?\\, c, rest::binary>>, cur, acc) when c in [?", ?\\, ?$, ?`],
+    do: double(rest, cur <> <<c>>, acc)
+
+  defp double(<<c, rest::binary>>, cur, acc), do: double(rest, cur <> <<c>>, acc)
+  defp double(<<>>, _cur, _acc), do: throw({:curl, "a double quote is not closed."})
+
+  defp append(nil, text), do: text
+  defp append(cur, text), do: cur <> text
+
+  defp push(nil, acc), do: acc
+  defp push(cur, acc), do: [cur | acc]
+end

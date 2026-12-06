@@ -1,0 +1,105 @@
+defmodule Beamdash.Bench.CurlTest do
+  use ExUnit.Case, async: true
+
+  alias Beamdash.Bench.Curl
+
+  test "a plain GET takes the URL and no body" do
+    assert {:ok,
+            %{
+              "method" => "get",
+              "url" => "http://127.0.0.1:4000/health",
+              "headers" => %{},
+              "body" => ""
+            } = step} =
+             Curl.to_step("curl http://127.0.0.1:4000/health")
+
+    refute Map.has_key?(step, "media_type")
+  end
+
+  test "a multi-line POST reads the method, quoted headers and the JSON body" do
+    command =
+      ~S"""
+      curl -X POST 'http://127.0.0.1:4000/items' \
+        -H 'Content-Type: application/json' \
+        -H "X-Trace: a \"b\"" \
+        -d '{"name": "x"}'
+      """
+
+    assert {:ok, step} = Curl.to_step(command)
+
+    assert %{
+             "method" => "post",
+             "url" => "http://127.0.0.1:4000/items",
+             "body" => ~s({"name": "x"}),
+             "media_type" => "application/json",
+             "headers" => %{"0" => %{"name" => "X-Trace", "value" => ~s(a "b")}}
+           } = step
+  end
+
+  test "several -d values join with & and default to form-encoded" do
+    assert {:ok, step} = Curl.to_step("curl -d a=1 -d b=2 http://x/form")
+
+    assert %{
+             "method" => "post",
+             "body" => "a=1&b=2",
+             "media_type" => "application/x-www-form-urlencoded"
+           } =
+             step
+  end
+
+  test "--json sends the JSON body with its media type" do
+    assert {:ok, %{"method" => "post", "body" => ~s({"a":1}), "media_type" => "application/json"}} =
+             Curl.to_step("curl --json '{\"a\":1}' http://x/json")
+  end
+
+  test "-I is a HEAD request, and attached short values read the same" do
+    assert {:ok, %{"method" => "head", "body" => ""}} = Curl.to_step("curl -I http://x/")
+    assert {:ok, %{"method" => "put", "body" => "y"}} = Curl.to_step("curl -XPUT http://x/ -d y")
+  end
+
+  test "-u becomes a basic Authorization header" do
+    assert {:ok, %{"headers" => %{"0" => %{"name" => "Authorization", "value" => value}}}} =
+             Curl.to_step("curl -u alice:secret http://x/")
+
+    assert value == "Basic " <> Base.encode64("alice:secret")
+  end
+
+  test "a value that starts with a dash is kept whole, not read as a flag" do
+    assert {:ok, %{"method" => "post", "body" => "-Xyz"}} =
+             Curl.to_step("curl -d '-Xyz' http://x/")
+  end
+
+  test "a Content-Type the form cannot show stays a header" do
+    assert {:ok, step} =
+             Curl.to_step("curl -X POST http://x/ -H 'Content-Type: text/html' -d '<p>'")
+
+    refute Map.has_key?(step, "media_type")
+    assert %{"0" => %{"name" => "Content-Type", "value" => "text/html"}} = step["headers"]
+  end
+
+  test "flags that do not change the request are ignored, and their values skipped" do
+    assert {:ok, %{"method" => "get", "url" => "http://x/"}} =
+             Curl.to_step("curl -sSLk -o out.txt --compressed http://x/")
+  end
+
+  test "options that need a file or a second request are reported" do
+    assert {:error, "curl option -F is not supported."} = Curl.to_step("curl -F a=1 http://x/")
+
+    assert {:error, "data from a file (@file) is not supported."} =
+             Curl.to_step("curl -d @body.json http://x/")
+  end
+
+  test "an unclosed quote, a missing URL and an unknown method are reported" do
+    assert {:error, "a single quote is not closed."} = Curl.to_step("curl 'http://x/")
+    assert {:error, "a double quote is not closed."} = Curl.to_step(~s(curl "http://x/))
+    assert {:error, "The curl command has no URL."} = Curl.to_step("curl -X GET")
+
+    assert {:error, "The method CONNECT is not supported."} =
+             Curl.to_step("curl -X CONNECT http://x/")
+  end
+
+  test "an empty or non-text command asks for one" do
+    assert {:error, "Paste a curl command first."} = Curl.to_step("  ")
+    assert {:error, "Paste a curl command first."} = Curl.to_step(nil)
+  end
+end

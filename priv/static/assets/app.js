@@ -450,6 +450,123 @@ const NamespaceCombobox = {
   },
 };
 
+// A text box with a dropdown of options (the Bench RPC module and function). The
+// options come as JSON [value, label] pairs in data-options; typing filters them.
+// Picking an option sets the value and fires "input" so the form's phx-change sees it.
+const FormCombobox = {
+  mounted() {
+    this.input = this.el.querySelector("input");
+    this.list = this.el.querySelector("ul");
+    this.filtering = false;
+    this.picking = false;
+    this.render();
+    this.close();
+
+    this.input.addEventListener("focus", () => { this.filtering = false; this.open(); });
+    // a click on the box after a pick (it keeps focus) reopens the list
+    this.input.addEventListener("click", () => {
+      if (!this.list.hidden) return;
+      this.filtering = false;
+      this.open();
+    });
+    this.input.addEventListener("input", () => {
+      if (this.picking) return;
+      this.filtering = true;
+      this.open();
+    });
+    this.input.addEventListener("blur", () => this.close());
+    this.input.addEventListener("keydown", (e) => this.key(e));
+    this.list.addEventListener("mousedown", (e) => {
+      const item = e.target.closest("li");
+      if (!item) return;
+      e.preventDefault();
+      this.choose(item);
+    });
+  },
+  // A server patch re-sends data-options, but the list is rebuilt only when they change:
+  // a rebuild would drop the highlighted item and the hover while the user is moving through it.
+  updated() {
+    if (this.el.dataset.options !== this.renderedOptions) this.render();
+  },
+
+  render() {
+    this.renderedOptions = this.el.dataset.options;
+    const options = JSON.parse(this.el.dataset.options || "[]");
+    const query = this.filtering ? this.input.value.toLowerCase() : "";
+    this.list.replaceChildren(
+      ...options
+        .filter(([value]) => value.toLowerCase().includes(query))
+        .map(([value, label]) => {
+          const item = document.createElement("li");
+          item.setAttribute("role", "option");
+          item.dataset.value = value;
+          item.textContent = label;
+          return item;
+        }),
+    );
+    this.active = -1;
+  },
+
+  open() {
+    this.render();
+    if (this.list.childElementCount === 0) return this.close();
+    this.list.hidden = false;
+    this.input.setAttribute("aria-expanded", "true");
+  },
+
+  close() {
+    this.list.hidden = true;
+    this.input.setAttribute("aria-expanded", "false");
+  },
+
+  choose(item) {
+    this.input.value = item.dataset.value;
+    this.close();
+    this.picking = true;
+    this.input.dispatchEvent(new Event("input", { bubbles: true }));
+    this.picking = false;
+  },
+
+  move(step) {
+    const items = [...this.list.children];
+    if (items.length === 0) return;
+    this.active = (this.active + step + items.length) % items.length;
+    items.forEach((item, i) => item.setAttribute("aria-selected", String(i === this.active)));
+    items[this.active].scrollIntoView({ block: "nearest" });
+  },
+
+  key(e) {
+    if (e.key === "Escape") return this.close();
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (this.list.hidden) this.open();
+      if (!this.list.hidden) this.move(e.key === "ArrowDown" ? 1 : -1);
+    }
+    if (e.key === "Enter" && !this.list.hidden && this.active >= 0) {
+      e.preventDefault();
+      this.choose(this.list.children[this.active]);
+    }
+  },
+};
+
+// The Bench run details: a modal <dialog> that opens when rendered. Escape or the
+// browser's close reports back, so the server drops the dialog and its state.
+// The run's details, as a modal. The server owns which run is open (it is in the URL, ?run=ID,
+// through push_patch); this hook only opens the dialog, and tells the server when it closes.
+const RunDialog = {
+  mounted() {
+    this.el.addEventListener("close", () => {
+      // a dialog the server removed closes too: that close is not the user's, so it is not sent
+      if (!this.gone) this.pushEvent("close_run", {});
+    });
+    if (!this.el.open) this.el.showModal();
+  },
+  destroyed() {
+    this.gone = true;
+    if (this.el.open) this.el.close();
+  },
+};
+
 // The Logs tab: copies or downloads log lines the page pushes as
 // "logs-export" ({name, text, mode}); the text never goes through the DOM.
 const LogExport = {
@@ -506,7 +623,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {
   params: { _csrf_token: csrfToken },
   dom: { onPatchStart: target => MemoryScroll.onPatchStart(target), onPatchEnd: () => MemoryScroll.onPatchEnd() },
-  hooks: { ColumnResize, LogsScroll: globalThis.BeamLogsScroll, KinoChart: globalThis.BeamKinoChart, Resizer, PersistSize, PersistExplorer, DockSpacer, NavOverflow, NamespaceCombobox, LogExport, Highlight, SourceEditor: globalThis.BeamSourceEditor, ConsoleCompletion: globalThis.BeamConsoleCompletion, ReplConsole: globalThis.BeamReplConsole, NotebookFiles: globalThis.BeamNotebookFiles, CodeMirrorEditor: globalThis.BeamModuleEditor },
+  hooks: { ColumnResize, LogsScroll: globalThis.BeamLogsScroll, KinoChart: globalThis.BeamKinoChart, Resizer, PersistSize, PersistExplorer, DockSpacer, NavOverflow, NamespaceCombobox, FormCombobox, RunDialog, LogExport, Highlight, SourceEditor: globalThis.BeamSourceEditor, ConsoleCompletion: globalThis.BeamConsoleCompletion, ReplConsole: globalThis.BeamReplConsole, NotebookFiles: globalThis.BeamNotebookFiles, CodeMirrorEditor: globalThis.BeamModuleEditor },
 });
 liveSocket.connect();
 window.liveSocket = liveSocket;
