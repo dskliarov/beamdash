@@ -28,10 +28,12 @@ defmodule Beamdash.Bench.HTTP do
       {:error, {:already_started, _}} -> :ok
     end
 
-    :httpc.set_options(
-      [max_sessions: max_sessions, max_keep_alive_length: max_sessions],
-      @profile
-    )
+    # The profile is shared by every run, so the limit only grows: a run must not lower
+    # the limit another run is using.
+    {:ok, [max_sessions: current]} = :httpc.get_options([:max_sessions], @profile)
+    limit = max(current, max_sessions)
+
+    :httpc.set_options([max_sessions: limit, max_keep_alive_length: limit], @profile)
   end
 
   # A placeholder can sit in the scheme, so the scheme is checked on every call.

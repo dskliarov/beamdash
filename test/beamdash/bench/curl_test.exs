@@ -109,6 +109,17 @@ defmodule Beamdash.Bench.CurlTest do
     assert body == ~s({"a":"x\ny"})
   end
 
+  test "$'...' quoting reads \\x, \\u and octal escapes, and keeps an unknown backslash" do
+    assert {:ok, %{"body" => body}} = Curl.to_step("curl -d $'a\\x41\\u00e9\\101' http://x/")
+    assert body == "aAéA"
+
+    assert {:ok, %{"body" => ~S(a\q)}} = Curl.to_step("curl -d $'a\\q' http://x/")
+
+    # a sign is not a digit, and one hex digit is a byte
+    assert {:ok, %{"body" => ~S(\x+F)}} = Curl.to_step("curl -d $'\\x+F' http://x/")
+    assert {:ok, %{"body" => <<10, ?/>>}} = Curl.to_step("curl -d $'\\xA/' http://x/")
+  end
+
   test "an unclosed $' quote is reported" do
     assert {:error, "a $' quote is not closed."} = Curl.to_step("curl $'http://x/")
   end

@@ -259,8 +259,48 @@ defmodule Beamdash.Bench.Curl do
   defp ansi(<<?\\, c, rest::binary>>, cur, acc) when is_map_key(@ansi_escapes, c),
     do: ansi(rest, cur <> Map.fetch!(@ansi_escapes, c), acc)
 
+  # \xHH and octal \NNN are bytes; \uHHHH and \UHHHHHHHH are characters. A backslash that
+  # starts none of these is kept, as bash keeps it.
+  defp ansi(<<?\\, rest::binary>>, cur, acc) do
+    case ansi_code(rest) do
+      {:ok, text, rest} -> ansi(rest, cur <> text, acc)
+      :error -> ansi(rest, cur <> "\\", acc)
+    end
+  end
+
   defp ansi(<<c, rest::binary>>, cur, acc), do: ansi(rest, cur <> <<c>>, acc)
   defp ansi(<<>>, _cur, _acc), do: throw({:curl, "a $' quote is not closed."})
+
+  # the digits are matched by a pattern first, so a sign or other character is never read as a digit
+  defp ansi_code(<<?x, rest::binary>>), do: numeric(rest, ~r/\A[0-9a-fA-F]{1,2}/, 16, &byte/3)
+  defp ansi_code(<<?u, rest::binary>>), do: numeric(rest, ~r/\A[0-9a-fA-F]{4}/, 16, &character/3)
+  defp ansi_code(<<?U, rest::binary>>), do: numeric(rest, ~r/\A[0-9a-fA-F]{8}/, 16, &character/3)
+
+  defp ansi_code(<<d, _::binary>> = input) when d in ?0..?7,
+    do: numeric(input, ~r/\A[0-7]{1,3}/, 8, &byte/3)
+
+  defp ansi_code(_input), do: :error
+
+  defp numeric(input, pattern, base, convert) do
+    case Regex.run(pattern, input) do
+      [digits] ->
+        rest = binary_part(input, byte_size(digits), byte_size(input) - byte_size(digits))
+        convert.(digits, base, rest)
+
+      nil ->
+        :error
+    end
+  end
+
+  defp byte(digits, base, rest), do: {:ok, <<String.to_integer(digits, base)::8>>, rest}
+
+  defp character(digits, base, rest) do
+    n = String.to_integer(digits, base)
+
+    if n <= 0x10FFFF and n not in 0xD800..0xDFFF,
+      do: {:ok, <<n::utf8>>, rest},
+      else: :error
+  end
 
   defp append(nil, text), do: text
   defp append(cur, text), do: cur <> text

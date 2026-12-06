@@ -159,6 +159,27 @@ defmodule Beamdash.BenchLiveTest do
       assert [%{"type" => "rpc"}] = socket.assigns.steps
     end
 
+    test "a change keeps a field the form did not send, such as a body a GET hides" do
+      socket = socket(connected())
+
+      {:noreply, socket} =
+        BenchLive.handle_event(
+          "change",
+          %{"steps" => %{"0" => %{"type" => "http", "method" => "post", "body" => ~s({"a":1})}}},
+          socket
+        )
+
+      # a GET does not show the body, so the form does not send it
+      {:noreply, socket} =
+        BenchLive.handle_event(
+          "change",
+          %{"steps" => %{"0" => %{"type" => "http", "method" => "get"}}},
+          socket
+        )
+
+      assert %{"method" => "get", "body" => ~s({"a":1})} = hd(socket.assigns.steps)
+    end
+
     test "the last step cannot be removed, and there is a limit on steps" do
       socket = socket(connected())
 

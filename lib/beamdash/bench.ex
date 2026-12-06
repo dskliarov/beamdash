@@ -92,7 +92,7 @@ defmodule Beamdash.Bench do
       method: method,
       url: url,
       url_parts: url_parts,
-      headers: Keyword.get(opts, :headers, []),
+      headers: template_headers(Keyword.get(opts, :headers, [])),
       body: text,
       content_type: Keyword.get(opts, :content_type, "application/json"),
       expect: Keyword.get(opts, :expect, 200..299),
@@ -363,9 +363,47 @@ defmodule Beamdash.Bench do
     Map.put(step, :template, templates)
   end
 
+  # A header value may hold generators, such as {{$env:API_TOKEN}}: a value with one is kept
+  # as its parts, and is drawn again for every call, as the URL is.
+  defp template_headers(headers) do
+    Enum.map(headers, fn {name, value} ->
+      case Gen.template(value) do
+        {:ok, [text]} when is_binary(text) -> {name, text}
+        {:ok, parts} -> {name, parts}
+        {:error, message} -> raise ArgumentError, message
+      end
+    end)
+  end
+
   # The step a call runs: its generators drawn now. Public for the tests.
   @doc false
-  def resolve(step), do: step |> resolve_url() |> resolve_fields()
+  def resolve(step), do: step |> resolve_url() |> resolve_headers() |> resolve_fields()
+
+  defp resolve_headers(%{driver: HTTP, headers: headers} = step) do
+    headers =
+      Enum.map(headers, fn
+        {name, parts} when is_list(parts) ->
+          value =
+            Enum.map_join(parts, fn
+              text when is_binary(text) -> text
+              term -> to_string(Gen.generate(term))
+            end)
+
+          # a line break in a drawn value (from a CRLF file, say) would split or malform the request
+          if String.match?(value, ~r/[\r\n\0]/),
+            do:
+              raise(ArgumentError, "a header value has a line break or NUL, after its references")
+
+          {name, value}
+
+        header ->
+          header
+      end)
+
+    %{step | headers: headers}
+  end
+
+  defp resolve_headers(step), do: step
 
   defp resolve_url(%{url_parts: parts} = step) do
     url =
@@ -471,7 +509,7 @@ defmodule Beamdash.Bench do
         if now_ms() >= deadline do
           acc
         else
-          {us, outcome} = :timer.tc(fn -> execute(step) end)
+          {us, outcome} = timed(step)
           record(acc, i, outcome, us + lag, second(started, deadline))
         end
       end)
@@ -509,8 +547,28 @@ defmodule Beamdash.Bench do
 
   # Drivers return :ok or {:error, reason}; {:ok, _} (as from a plugin's
   # driver) counts as ok, and anything else is an error, not a crash.
+  # The latency is the call's alone: the generators are drawn before the clock starts. A
+  # generator that cannot be drawn is that call's error, recorded with a latency of 0 µs. The
+  # plan checks at its start that every generator can be drawn (see check_drawable/1), so this
+  # is only for a value that changes during the run.
+  defp timed(step) do
+    case prepare(step) do
+      {:ok, ready} -> :timer.tc(fn -> execute(ready) end)
+      {:error, _} = error -> {0, error}
+    end
+  end
+
+  defp prepare(step) do
+    {:ok, resolve(step)}
+  rescue
+    # a generator that cannot be drawn, such as an unset environment variable
+    e in ArgumentError -> {:error, Exception.message(e)}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
   defp execute(%{driver: driver} = step) do
-    case driver.run(resolve(step)) do
+    case driver.run(step) do
       :ok -> :ok
       {:ok, _} -> :ok
       {:check, passed?} when is_boolean(passed?) -> {:check, passed?}
@@ -761,10 +819,23 @@ defmodule Beamdash.Bench do
           end
         end)
         |> case do
-          {:ok, groups} -> {:ok, groups |> Enum.reverse() |> Enum.concat()}
+          {:ok, groups} -> groups |> Enum.reverse() |> Enum.concat() |> check_drawable()
           error -> error
         end
     end
+  end
+
+  # A generator that cannot be drawn now, such as an unset environment variable, is refused
+  # before the run starts, instead of failing every call of the step.
+  defp check_drawable(phases) do
+    Enum.find_value(phases, {:ok, phases}, &undrawable/1)
+  end
+
+  defp undrawable(phase) do
+    resolve(phase.step)
+    nil
+  rescue
+    e in ArgumentError -> {:error, Exception.message(e)}
   end
 
   defp ordered(steps) when is_map(steps) do

@@ -1087,6 +1087,11 @@ defmodule Beamdash.BenchTest do
       end
     end
 
+    test "a single brace in a URL is text, not a placeholder" do
+      assert %{url: "http://127.0.0.1:1/users/{id}"} =
+               Bench.http(:get, "http://127.0.0.1:1/users/{id}")
+    end
+
     test "a typo in a placeholder is refused, not sent as text" do
       # unclosed, a stray closing brace, and an empty choice
       for url <- [
@@ -1096,6 +1101,68 @@ defmodule Beamdash.BenchTest do
             "http://127.0.0.1:1/{{$choice:}}"
           ] do
         assert_raise ArgumentError, fn -> Bench.http(:get, url) end
+      end
+    end
+  end
+
+  describe "environment references" do
+    setup do
+      System.put_env("BEAMDASH_TEST_TOKEN", "s3cret")
+      on_exit(fn -> System.delete_env("BEAMDASH_TEST_TOKEN") end)
+    end
+
+    test "a header's reference is read at each call, and the step keeps only the name" do
+      step =
+        Bench.http(:get, "http://127.0.0.1:1/x",
+          headers: [{"Authorization", "Bearer {{$env:BEAMDASH_TEST_TOKEN}}"}]
+        )
+
+      refute inspect(step) =~ "s3cret"
+      assert [{"Authorization", "Bearer s3cret"}] = Bench.resolve(step).headers
+    end
+
+    test "a variable that is not set is an error for the call" do
+      step =
+        Bench.http(:get, "http://127.0.0.1:1/x",
+          headers: [{"Authorization", "Bearer {{$env:BEAMDASH_TEST_UNSET}}"}]
+        )
+
+      assert_raise ArgumentError, ~r/BEAMDASH_TEST_UNSET is not set/, fn ->
+        Bench.resolve(step)
+      end
+    end
+
+    test "a line break in a drawn header value is refused, not sent" do
+      System.put_env("BEAMDASH_TEST_CRLF", "abc\r")
+      on_exit(fn -> System.delete_env("BEAMDASH_TEST_CRLF") end)
+
+      step =
+        Bench.http(:get, "http://127.0.0.1:1/x",
+          headers: [{"X-Key", "{{$env:BEAMDASH_TEST_CRLF}}"}]
+        )
+
+      assert_raise ArgumentError, ~r/line break/, fn -> Bench.resolve(step) end
+    end
+
+    test "a plan with a variable that is not set is refused before the run starts" do
+      steps = [
+        %{
+          "type" => "http",
+          "method" => "get",
+          "url" => "http://127.0.0.1:1/x",
+          "headers" => %{
+            "0" => %{"name" => "Authorization", "value" => "Bearer {{$env:BEAMDASH_TEST_UNSET}}"}
+          }
+        }
+      ]
+
+      assert {:error, message} = Bench.from_plan(plan(steps), node())
+      assert message =~ "BEAMDASH_TEST_UNSET is not set"
+    end
+
+    test "a name that is not an environment variable name is refused" do
+      assert_raise ArgumentError, fn ->
+        Bench.http(:get, "http://127.0.0.1:1/x", headers: [{"A", "{{$env:bad-name}}"}])
       end
     end
   end

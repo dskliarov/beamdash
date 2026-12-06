@@ -641,9 +641,15 @@ defmodule Beamdash.Plugins do
     ebin = Path.join(tmp, "ebin")
 
     with {:ok, project} <- read_project(src, entry.app) do
-      :ok = Build.set_aside(entry.modules)
+      # guarded: a build that raises is an error like any other, so the installed code
+      # is restored below rather than left set aside
+      built =
+        guarded(fn ->
+          :ok = Build.set_aside(entry.modules)
+          build(src, ebin, entry.modules)
+        end)
 
-      case build(src, ebin, entry.modules) do
+      case built do
         {:ok, built} ->
           {:ok,
            Map.merge(built, %{

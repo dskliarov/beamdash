@@ -3,7 +3,7 @@ defmodule BeamdashWeb.ConsoleLive do
   alias Beamdash.{Console, Format, Target}
 
   @impl true
-  def mount(_, _, socket) do
+  def mount(params, _, socket) do
     %{status: status, node: node} = Target.status(socket.assigns.conn.server)
     if connected?(socket), do: Target.subscribe(socket.assigns.conn.server)
 
@@ -11,7 +11,7 @@ defmodule BeamdashWeb.ConsoleLive do
      assign(socket,
        status: status,
        node: node,
-       view: :shell,
+       view: initial_view(params),
        language: socket.assigns[:syntax] || :erlang,
        session: nil,
        pending: nil,
@@ -24,6 +24,12 @@ defmodule BeamdashWeb.ConsoleLive do
        error: nil
      )}
   end
+
+  # /console?view=bench opens that tab (the old /bench link goes there); the Shell is the default
+  defp initial_view(%{"view" => view}) when view in ["bench", "notebook"],
+    do: String.to_existing_atom(view)
+
+  defp initial_view(_params), do: :shell
 
   @impl true
   def handle_event("console_view", %{"view" => view}, socket)

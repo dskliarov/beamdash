@@ -226,6 +226,7 @@ defmodule BeamdashWeb.Connection do
          kube_namespace: "",
          kube_namespaces: [],
          kube_pods: nil,
+         kube_pods_checked: [],
          kube_pods_listing: false,
          kube_restore_ref: nil,
          kube_pod: "",
@@ -266,6 +267,7 @@ defmodule BeamdashWeb.Connection do
         kube_namespace: namespace,
         kube_pods_listing: true,
         kube_pods: nil,
+        kube_pods_checked: [],
         kube_pod: "",
         kube_containers: nil,
         kube_container: nil,
@@ -456,9 +458,15 @@ defmodule BeamdashWeb.Connection do
             )
             |> Enum.zip(ctxs)
             |> Enum.map(fn
-              {{:ok, result}, _ctx} -> result
-              {{:exit, :timeout}, ctx} -> {ctx, {:error, :connect_timeout}}
-              {{:exit, reason}, ctx} -> {ctx, {:error, reason}}
+              {{:ok, result}, _ctx} ->
+                result
+
+              {{:exit, :timeout}, ctx} ->
+                abandon_connect(ctx.server)
+                {ctx, {:error, :connect_timeout}}
+
+              {{:exit, reason}, ctx} ->
+                {ctx, {:error, reason}}
             end)
 
           send(pid, {:beamdash_kube_batch, results})
@@ -583,6 +591,7 @@ defmodule BeamdashWeb.Connection do
         kube_namespaces: [],
         kube_progress: nil,
         kube_pods: nil,
+        kube_pods_checked: [],
         kube_pods_listing: false,
         kube_restore_ref: nil,
         kube_pod: "",
@@ -770,9 +779,15 @@ defmodule BeamdashWeb.Connection do
           )
           |> Enum.zip(work)
           |> Enum.map(fn
-            {{:ok, result}, _} -> result
-            {{:exit, :timeout}, {entry, server}} -> {entry, server, {:error, :connect_timeout}}
-            {{:exit, reason}, {entry, server}} -> {entry, server, {:error, reason}}
+            {{:ok, result}, _} ->
+              result
+
+            {{:exit, :timeout}, {entry, server}} ->
+              abandon_connect(server)
+              {entry, server, {:error, :connect_timeout}}
+
+            {{:exit, reason}, {entry, server}} ->
+              {entry, server, {:error, reason}}
           end)
 
         send(pid, {:beamdash_saved_many, results})
@@ -787,14 +802,18 @@ defmodule BeamdashWeb.Connection do
   defp connect_entry(entry, server) do
     connect_batch_entry(entry, server)
   catch
-    kind, reason -> {:error, {kind, reason}}
+    kind, reason ->
+      abandon_connect(server)
+      {:error, {kind, reason}}
   end
 
   defp connect_batch_entry(%{"kind" => "node"} = entry, server) do
     cookie = if(entry["cookie"] in [nil, ""], do: nil, else: entry["cookie"])
     Target.connect(entry["node"], cookie, server)
   catch
-    :exit, reason -> {:error, {:connect_failed, reason}}
+    :exit, reason ->
+      abandon_connect(server)
+      {:error, {:connect_failed, reason}}
   end
 
   defp connect_batch_entry(entry, server), do: Target.connect_saved_kubectl(entry, server)
@@ -1314,7 +1333,18 @@ defmodule BeamdashWeb.Connection do
   defp connect_pod(ctx) do
     {ctx, connect_kubectl(ctx)}
   catch
-    kind, reason -> {ctx, {:error, {kind, reason}}}
+    kind, reason ->
+      abandon_connect(ctx.server)
+      {ctx, {:error, {kind, reason}}}
+  end
+
+  # A connect the batch gave up on (its call timed out or exited, or the batch timed out) can
+  # still finish on its server, and would stay connected behind the error. Disconnecting the
+  # server cancels that connect: when it finishes, its tunnel is closed, so no kubectl is left.
+  defp abandon_connect(server) do
+    Target.disconnect(server)
+  catch
+    :exit, _reason -> :ok
   end
 
   defp connect_kubectl(ctx) do
@@ -1333,7 +1363,9 @@ defmodule BeamdashWeb.Connection do
       end)
     end
   catch
-    :exit, reason -> {:error, {:connect_failed, reason}}
+    :exit, reason ->
+      abandon_connect(ctx.server)
+      {:error, {:connect_failed, reason}}
   end
 
   defp connect_saved(entry, server) do
@@ -1341,7 +1373,9 @@ defmodule BeamdashWeb.Connection do
       Target.connect_saved_kubectl(entry, server)
     end)
   catch
-    :exit, reason -> {:error, {:connect_failed, reason}}
+    :exit, reason ->
+      abandon_connect(server)
+      {:error, {:connect_failed, reason}}
   end
 
   defp connect_as(identity, label, server, connect) do
@@ -1419,6 +1453,7 @@ defmodule BeamdashWeb.Connection do
       connecting: nil,
       kube_namespace: ctx.namespace,
       kube_pods: nil,
+      kube_pods_checked: [],
       kube_pods_listing: true,
       kube_pod: "",
       kube_containers: nil,

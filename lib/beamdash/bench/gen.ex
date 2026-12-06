@@ -10,13 +10,16 @@ defmodule Beamdash.Bench.Gen do
       {"$uuid": true}           a random UUID (version 4)
       {"$string": 8}            8 random letters and digits; [4, 12] for a length range
       {"$choice": ["a", "b"]}   one of the listed values
+      {"$env": "API_TOKEN"}     the value of an environment variable, read at each call
 
   A generator can sit anywhere in a list or an object, so
   `{"id": {"$int": [1, 9]}, "tag": {"$choice": ["x", "y"]}}` is a new object
   on every call. Values come from `:rand`, not from a seed, so two runs differ.
   """
 
-  @names ~w($int $float $bool $uuid $string $choice)
+  @names ~w($int $float $bool $uuid $string $choice $env)
+  # an environment variable's name, as a shell reads it
+  @env_name ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/
   @chars ~c"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
   # longest string a generator may draw: a step draws it on every call, on up to 50 workers
   @max_string 10_000
@@ -46,7 +49,9 @@ defmodule Beamdash.Bench.Gen do
   Splits text, such as an HTTP URL, into literal strings and generators.
   A placeholder `{{$name:args}}` is the generator for that name, with its
   arguments written inline: `{{$int:1,9}}`, `{{$float:0,1}}`, `{{$bool}}`,
-  `{{$uuid}}`, `{{$string:8}}` or `{{$string:4,12}}`, `{{$choice:a,b,c}}`.
+  `{{$uuid}}`, `{{$string:8}}` or `{{$string:4,12}}`, `{{$choice:a,b,c}}`, and
+  `{{$env:NAME}}`, the value of the environment variable NAME. A saved scenario keeps the
+  name, so a secret is never stored in it.
   Returns `{:ok, parts}` or `{:error, message}`.
   """
   def template(text) when is_binary(text) do
@@ -70,16 +75,21 @@ defmodule Beamdash.Bench.Gen do
   defp placeholder("{{" <> _ = part) do
     if String.ends_with?(part, "}}") do
       inner = part |> String.slice(2..-3//1) |> String.trim()
-      inline_term(inner, part)
+
+      # braces inside a placeholder's arguments are a typo, as in "{{$choice:{a}}}"
+      if String.contains?(inner, ["{", "}"]),
+        do: stray_braces(part),
+        else: inline_term(inner, part)
     else
       stray_braces(part)
     end
   end
 
-  # Text outside a placeholder may not hold braces: a typo such as an unclosed
-  # "{{$int:1,9" would otherwise be sent as it is, on every call.
+  # Text outside a placeholder may not hold a doubled brace: a typo such as an unclosed
+  # "{{$int:1,9" would otherwise be sent as it is, on every call. A single brace is text,
+  # as in a path such as "/users/{id}".
   defp placeholder(part) do
-    if String.contains?(part, ["{", "}"]), do: stray_braces(part), else: :literal
+    if String.contains?(part, ["{{", "}}"]), do: stray_braces(part), else: :literal
   end
 
   defp stray_braces(part) do
@@ -119,6 +129,8 @@ defmodule Beamdash.Bench.Gen do
 
   defp inline_args("$string", [n]), do: numbers([n], &Integer.parse/1) |> single()
   defp inline_args("$string", [_, _] = two), do: numbers(two, &Integer.parse/1)
+
+  defp inline_args("$env", [name]), do: if(name =~ @env_name, do: {:ok, name}, else: :error)
 
   defp inline_args("$choice", [_ | _] = values) do
     values = Enum.map(values, &String.trim/1)
@@ -190,6 +202,14 @@ defmodule Beamdash.Bench.Gen do
   defp draw("$uuid", true), do: uuid()
   defp draw("$string", n) when is_integer(n), do: random_string(n)
   defp draw("$string", [lo, hi]), do: random_string(lo + :rand.uniform(hi - lo + 1) - 1)
+
+  defp draw("$env", name) do
+    case System.get_env(name) do
+      nil -> raise ArgumentError, "the environment variable #{name} is not set"
+      value -> value
+    end
+  end
+
   defp draw("$choice", values), do: generate(Enum.at(values, :rand.uniform(length(values)) - 1))
 
   defp random_string(n), do: Enum.map_join(1..n//1, fn _ -> <<Enum.random(@chars)>> end)
@@ -230,6 +250,12 @@ defmodule Beamdash.Bench.Gen do
         "$string",
         "needs a length, or [min, max] lengths, from 1 to #{@max_string}"
       )
+
+  defp check!("$env", name) when is_binary(name) do
+    if name =~ @env_name, do: :ok, else: bad!("$env", "needs an environment variable name")
+  end
+
+  defp check!("$env", _), do: bad!("$env", "needs an environment variable name")
 
   defp check!("$choice", [_ | _]), do: :ok
   defp check!("$choice", _), do: bad!("$choice", "needs a non-empty list of values")

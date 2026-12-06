@@ -69,7 +69,12 @@ defmodule BeamdashWeb.BenchLive do
 
   @impl true
   def handle_event("change", params, socket) do
-    steps = reset_functions_of_changed_modules(socket.assigns.steps, steps_from(params))
+    steps =
+      reset_functions_of_changed_modules(
+        socket.assigns.steps,
+        steps_from(params, socket.assigns.steps)
+      )
+
     {:noreply, assign(socket, steps: steps)}
   end
 
@@ -348,10 +353,11 @@ defmodule BeamdashWeb.BenchLive do
       do: {:noreply, assign(socket, error: "Connect to a node first.")}
 
   def handle_event("run", params, socket) do
-    socket = assign(socket, steps: steps_from(params))
+    steps = steps_from(params, socket.assigns.steps)
+    socket = assign(socket, steps: steps)
 
     case Bench.from_plan(
-           Map.get(params, "steps"),
+           Map.new(Enum.with_index(steps), fn {step, i} -> {Integer.to_string(i), step} end),
            socket.assigns.node,
            socket.assigns.plugin_drivers,
            Enum.map(Connections.connected(), & &1.node)
@@ -731,23 +737,29 @@ defmodule BeamdashWeb.BenchLive do
   defp present(value, _fallback), do: to_string(value)
 
   # Phoenix sends the steps as a map of index to entry, with other form fields beside it.
-  defp steps_from(params) do
+  # Each entry is merged into the step on the page at its index (`base`), so a field the form
+  # did not send, because it is shown only for some values, keeps the value it had.
+  defp steps_from(params, base \\ []) do
     case Map.get(params, "steps") do
       steps when is_map(steps) ->
         # a client can send anything: only map entries are steps, and at most @max_steps are shown
         entries =
           steps
           |> Enum.sort_by(fn {key, _} -> index(key) end)
-          |> Enum.map(fn {_key, entry} -> entry end)
-          |> Enum.filter(&is_map/1)
+          |> Enum.filter(fn {_key, entry} -> is_map(entry) end)
           |> Enum.take(@max_steps)
-          |> Enum.map(&Map.merge(blank_step(), &1))
+          |> Enum.map(fn {key, entry} -> Map.merge(base_step(base, key), entry) end)
 
         if entries == [], do: [blank_step()], else: entries
 
       _ ->
         [blank_step()]
     end
+  end
+
+  defp base_step(base, key) do
+    i = index(key)
+    if i >= 0, do: Enum.at(base, i, blank_step()), else: blank_step()
   end
 
   defp index(key) do
@@ -872,6 +884,11 @@ defmodule BeamdashWeb.BenchLive do
             <path d="M6 6l12 12M18 6 6 18" />
           </svg>
         </button>
+        <p class="muted small">
+          Saved scenarios are kept in plain text on this machine. To keep a secret out of a
+          scenario, write it as {"{{$env:NAME}}"} in a header or a URL, and set NAME where
+          beamdash runs: the scenario keeps the name, and the value is read when a call runs.
+        </p>
         <form id="bench-save" phx-submit="save_scenario" class="bench-save">
           <label>
             Name
