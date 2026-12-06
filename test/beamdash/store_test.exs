@@ -360,4 +360,8 @@ defmodule Beamdash.StoreTest do
 
     assert [%{data: %{"name" => "s"}}] = Store.query(:bench_scenarios, [], name)
   end
+
+  test "deleting from an unknown kind raises in the caller, not in the store" do
+    assert_raise ArgumentError, ~r/unknown store kind :bogus/, fn -> Store.delete(:bogus, 1) end
+  end
 end

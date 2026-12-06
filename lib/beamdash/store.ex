@@ -99,9 +99,16 @@ defmodule Beamdash.Store do
   def times(kind, opts \\ [], server \\ __MODULE__),
     do: GenServer.call(server, {:times, kind, opts})
 
-  @doc "Deletes the row of `kind` with `id`. Returns how many rows were deleted (0 or 1)."
-  def delete(kind, id, server \\ __MODULE__) when is_integer(id),
-    do: GenServer.call(server, {:delete, kind, id})
+  @doc """
+  Deletes the row of `kind` with `id`. Returns how many rows were deleted (0 or 1).
+  Raises `ArgumentError` for a kind the store does not have.
+  """
+  def delete(kind, id, server \\ __MODULE__) when is_integer(id) do
+    unless Map.has_key?(@kinds, kind),
+      do: raise(ArgumentError, "unknown store kind #{inspect(kind)}")
+
+    GenServer.call(server, {:delete, kind, id})
+  end
 
   @doc """
   Stores plugin `plugin`'s `rows` of `kind` (both strings). Each row is a map
@@ -203,7 +210,6 @@ defmodule Beamdash.Store do
   end
 
   def handle_call({:delete, kind, id}, _from, state) do
-    true = Map.has_key?(@kinds, kind)
     {:reply, delete_batch(state.db, "DELETE FROM #{kind} WHERE id = ?", [id]), state}
   end
 

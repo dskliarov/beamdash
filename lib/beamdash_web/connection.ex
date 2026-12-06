@@ -122,7 +122,9 @@ defmodule BeamdashWeb.Connection do
 
     # A page opened or refreshed with no connection goes to the root. The root and Settings
     # (where a connection is set up) stay.
+    # A connection that is coming back (a reconnect is running) is waited for, as the tick does.
     if connected?(socket) and status != :connected and
+         socket.assigns.conn.reconnecting == nil and
          socket.view not in [BeamdashWeb.HomeLive, BeamdashWeb.SettingsLive],
        do: {:halt, redirect(socket, to: "/")},
        else: {:cont, socket}
@@ -660,7 +662,7 @@ defmodule BeamdashWeb.Connection do
     socket =
       case Enum.find(results, &match?({_, {:ok, _}}, &1)) do
         {_ctx, {:ok, info}} -> to_system(socket, info.node)
-        nil -> socket
+        nil -> select_existing(socket, results)
       end
 
     {:halt, socket}
@@ -930,7 +932,14 @@ defmodule BeamdashWeb.Connection do
       else: socket
   end
 
-  defp leave_if_all_lost(socket), do: socket
+  # A page that was not connected (opened during a reconnect, say) leaves once no reconnect is
+  # running. The root and Settings stay, as they do on mount.
+  defp leave_if_all_lost(socket) do
+    if Target.reconnecting(socket.assigns.conn.server) == nil and
+         socket.view not in [BeamdashWeb.HomeLive, BeamdashWeb.SettingsLive],
+       do: to_root(socket),
+       else: socket
+  end
 
   defp refresh(%{assigns: %{conn: %{status: :connected} = conn}} = socket) do
     case Target.node_info(conn.server) do
@@ -1202,21 +1211,48 @@ defmodule BeamdashWeb.Connection do
   # Each pod's own result sets or clears `error`, so after a batch the message
   # would only describe the last pod to finish. This names every failed pod.
   defp batch_error(results) do
-    failures = for {ctx, {:error, reason}} <- results, reason != :cancelled, do: {ctx, reason}
+    failures =
+      for {ctx, {:error, reason}} <- results,
+          reason != :cancelled,
+          not selectable?(reason),
+          do: {ctx, reason}
 
     case failures do
       [] ->
         nil
 
       [{_ctx, reason}] when length(results) == 1 ->
-        Format.error(reason)
+        failure_message(reason)
 
       _ ->
         "Could not connect #{length(failures)} of #{length(results)} pods. " <>
           Enum.map_join(failures, " ", fn {ctx, reason} ->
-            "#{ctx.pod}: #{Format.error(reason)}"
+            "#{ctx.pod}: #{failure_message(reason)}"
           end)
     end
+  end
+
+  # A pod whose node is already connected is not a failure: its node is selected.
+  defp selectable?({:already_connected, node}),
+    do: Connections.find_node(Atom.to_string(node)) != nil
+
+  defp selectable?(_reason), do: false
+
+  defp failure_message({:already_connected, node}), do: "#{node} is already connected."
+  defp failure_message(reason), do: Format.error(reason)
+
+  # When no pod connected, a batch that found an existing node selects it, as one pod does.
+  defp select_existing(socket, results) do
+    Enum.find_value(results, socket, fn
+      {_ctx, {:error, {:already_connected, node}}} ->
+        case Connections.find_node(Atom.to_string(node)) do
+          %{node: existing} -> to_node(socket, existing)
+          nil -> nil
+        end
+
+      _ ->
+        nil
+    end)
   end
 
   # `navigate` is false in a batch: LiveView allows one redirect per socket, so

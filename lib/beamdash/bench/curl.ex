@@ -221,6 +221,7 @@ defmodule Beamdash.Bench.Curl do
   defp split(<<c, rest::binary>>, cur, acc) when c in [?\s, ?\t, ?\n, ?\r],
     do: split(rest, nil, push(cur, acc))
 
+  defp split(<<?$, ?', rest::binary>>, cur, acc), do: ansi(rest, cur || "", acc)
   defp split(<<?', rest::binary>>, cur, acc), do: single(rest, cur || "", acc)
   defp split(<<?", rest::binary>>, cur, acc), do: double(rest, cur || "", acc)
   defp split(<<c, rest::binary>>, cur, acc), do: split(rest, append(cur, <<c>>), acc)
@@ -237,6 +238,29 @@ defmodule Beamdash.Bench.Curl do
 
   defp double(<<c, rest::binary>>, cur, acc), do: double(rest, cur <> <<c>>, acc)
   defp double(<<>>, _cur, _acc), do: throw({:curl, "a double quote is not closed."})
+
+  # $'...' (bash ANSI-C quoting, which browsers' "Copy as cURL" uses): the common escapes expand
+  @ansi_escapes %{
+    ?n => "\n",
+    ?t => "\t",
+    ?r => "\r",
+    ?\\ => "\\",
+    ?' => "'",
+    ?" => "\"",
+    ?a => <<7>>,
+    ?b => <<8>>,
+    ?e => <<27>>,
+    ?f => <<12>>,
+    ?v => <<11>>
+  }
+
+  defp ansi(<<?', rest::binary>>, cur, acc), do: split(rest, cur, acc)
+
+  defp ansi(<<?\\, c, rest::binary>>, cur, acc) when is_map_key(@ansi_escapes, c),
+    do: ansi(rest, cur <> Map.fetch!(@ansi_escapes, c), acc)
+
+  defp ansi(<<c, rest::binary>>, cur, acc), do: ansi(rest, cur <> <<c>>, acc)
+  defp ansi(<<>>, _cur, _acc), do: throw({:curl, "a $' quote is not closed."})
 
   defp append(nil, text), do: text
   defp append(cur, text), do: cur <> text

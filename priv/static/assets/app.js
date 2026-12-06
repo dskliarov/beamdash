@@ -551,8 +551,8 @@ const FormCombobox = {
 
 // The Bench run details: a modal <dialog> that opens when rendered. Escape or the
 // browser's close reports back, so the server drops the dialog and its state.
-// The run's details, as a modal. The server owns which run is open (it is in the URL, ?run=ID,
-// through push_patch); this hook only opens the dialog, and tells the server when it closes.
+// The run's details, as a modal. BenchLive owns which run is open (the show_run and close_run
+// events); this hook only opens the dialog, and tells the server when it closes.
 const RunDialog = {
   mounted() {
     this.el.addEventListener("close", () => {

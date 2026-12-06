@@ -99,7 +99,8 @@ defmodule BeamdashWeb.BenchLive do
         steps =
           socket.assigns.steps
           |> Enum.with_index()
-          |> Map.new(fn {step, i} -> {Integer.to_string(i), step} end)
+          # the curl text is an import helper: the fields it set are what a scenario keeps
+          |> Map.new(fn {step, i} -> {Integer.to_string(i), Map.delete(step, "curl")} end)
 
         # the name is the key: saving a name again replaces the scenario that has it
         for old <- socket.assigns.scenarios,
@@ -575,7 +576,7 @@ defmodule BeamdashWeb.BenchLive do
   ## The step list, as typed. Entries are string-keyed maps, one per step.
 
   @step_fields ~w(type targets label concurrency duration stages rate max_p95_ms max_errors min_checks module function args
-                  method url media_type body expect check query params driver plugin_args headers)
+                  method url media_type body expect check query params driver plugin_args headers curl panel)
 
   ## The RPC step's module and function dropdowns (as the Trace page lists them)
 

@@ -89,4 +89,14 @@ defmodule Beamdash.ConnectionBatchTest do
     assert result.assigns.conn.error =~ "Could not connect 1 of 3 pods"
     assert result.assigns.conn.error =~ "pod-1:"
   end
+
+  test "a pod whose node is already connected, but not listed, is reported and does not redirect" do
+    {ctx, _} = ok_pod("pod-9")
+    gone = {ctx, {:error, {:already_connected, :"nowhere@nowhere.svc"}}}
+
+    {:halt, result} = Connection.handle_info({:beamdash_kube_batch, [gone]}, socket())
+
+    assert result.redirected == nil
+    assert result.assigns.conn.error == "nowhere@nowhere.svc is already connected."
+  end
 end

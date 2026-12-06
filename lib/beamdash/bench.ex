@@ -229,7 +229,7 @@ defmodule Beamdash.Bench do
       username: user,
       password: password,
       database: if(database == "", do: nil, else: database),
-      ssl: sslmode_of(url) != :disable
+      ssl: tls_options(sslmode_of(url))
     ]
     |> Enum.reject(&(elem(&1, 1) in [nil, ""]))
     |> Enum.reject(&(&1 == {:ssl, false}))
@@ -247,6 +247,18 @@ defmodule Beamdash.Bench do
       mode when mode in @sslmodes -> if mode == "disable", do: :disable, else: :tls
       other -> raise ArgumentError, "unknown sslmode #{inspect(other)}"
     end
+  end
+
+  # TLS checks the certificate chain and the host name, as the HTTP driver does
+  defp tls_options(:disable), do: false
+
+  defp tls_options(:tls) do
+    [
+      verify: :verify_peer,
+      depth: 5,
+      cacerts: :public_key.cacerts_get(),
+      customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+    ]
   end
 
   defp with_pool(%{driver: SQL, url: url} = step, pools), do: Map.put(step, :pool, pools[url])

@@ -102,4 +102,14 @@ defmodule Beamdash.Bench.CurlTest do
     assert {:error, "Paste a curl command first."} = Curl.to_step("  ")
     assert {:error, "Paste a curl command first."} = Curl.to_step(nil)
   end
+
+  test "$'...' quoting expands its escapes, as browsers' Copy as cURL writes them" do
+    command = "curl --data-raw $'{\"a\":\"x\\ny\"}' http://x/ingest"
+    assert {:ok, %{"method" => "post", "body" => body}} = Curl.to_step(command)
+    assert body == ~s({"a":"x\ny"})
+  end
+
+  test "an unclosed $' quote is reported" do
+    assert {:error, "a $' quote is not closed."} = Curl.to_step("curl $'http://x/")
+  end
 end

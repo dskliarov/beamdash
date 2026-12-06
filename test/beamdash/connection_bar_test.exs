@@ -537,6 +537,20 @@ defmodule Beamdash.ConnectionBarTest do
     assert s.redirected == nil
   end
 
+  test "a page opened with no connection goes to the root on the tick once it is not reconnecting" do
+    s = %{socket() | view: BeamdashWeb.SystemLive, redirected: nil}
+
+    s =
+      Phoenix.Component.assign(
+        s,
+        :conn,
+        Map.merge(s.assigns.conn, %{status: :disconnected, node: nil})
+      )
+
+    assert {:halt, s} = Connection.handle_info(:beamdash_conn_tick, s)
+    assert {:live, :redirect, %{kind: :push, to: "/"}} = s.redirected
+  end
+
   test "connecting from the bar selects the node and returns to the System tab", %{node: node} do
     params = %{"node" => Atom.to_string(node), "cookie" => Fixture.cookie()}
 
