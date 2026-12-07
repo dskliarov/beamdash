@@ -1840,6 +1840,8 @@ button.bench-icon.danger:hover, button.bench-icon.danger:focus-visible { border-
 .bench-form > h2 { margin: 18px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--line); font-size: 16px; }
 .bench-card .bench-results { margin-top: 8px; }
 .bench-scenario-actions { white-space: nowrap; }
+/* the recent runs' step lines wrap to the cell's width, instead of running off the screen */
+#bench-recent td.bench-run-steps { white-space: normal; overflow-wrap: anywhere; }
 .bench-scenario-actions svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .bench-detail { margin-top: 0; }
 /* Bench: the saved list and the edit form are visibly different areas */

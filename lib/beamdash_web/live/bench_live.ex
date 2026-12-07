@@ -1747,7 +1747,7 @@ defmodule BeamdashWeb.BenchLive do
                 </button>
               </td>
               <td>{run.node}</td>
-              <td>
+              <td class="bench-run-steps">
                 <span
                   :if={run_verdict(run)}
                   class={["bench-verdict", run_verdict(run) == :pass && "pass"]}
