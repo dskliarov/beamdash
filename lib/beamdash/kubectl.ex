@@ -52,7 +52,7 @@ defmodule Beamdash.Kubectl do
 
   defmodule Tunnel do
     @moduledoc false
-    defstruct [:epmd_port, :dist_port, :epmd_key]
+    defstruct [:epmd_port, :dist_port, :epmd_key, :dist_local]
   end
 
   @doc """
@@ -560,7 +560,12 @@ defmodule Beamdash.Kubectl do
            %{
              node: node,
              cookie: cookie,
-             tunnel: %Tunnel{epmd_port: epmd_forward, dist_port: dist_forward, epmd_key: key}
+             tunnel: %Tunnel{
+               epmd_port: epmd_forward,
+               dist_port: dist_forward,
+               epmd_key: key,
+               dist_local: dist_local
+             }
            }}
 
         {:error, _} = error ->
@@ -602,10 +607,11 @@ defmodule Beamdash.Kubectl do
   @spec close(%Tunnel{} | nil) :: :ok
   def close(nil), do: :ok
 
-  def close(%Tunnel{epmd_port: epmd_port, dist_port: dist_port, epmd_key: key}) do
+  def close(%Tunnel{epmd_port: epmd_port, dist_port: dist_port, epmd_key: key, dist_local: local}) do
     close_port_forward(epmd_port)
     close_port_forward(dist_port)
-    if key, do: :persistent_term.erase(key)
+    # a newer tunnel to the same node may have taken the key: erase only our own entry
+    if key && :persistent_term.get(key, nil) == local, do: :persistent_term.erase(key)
     :ok
   catch
     _, _ -> :ok

@@ -88,7 +88,8 @@ defmodule Beamdash.Bench do
 
     step = %{
       driver: HTTP,
-      label: Keyword.get(opts, :label, "#{method |> to_string() |> String.upcase()} #{url}"),
+      label:
+        Keyword.get(opts, :label, "#{method |> to_string() |> String.upcase()} #{unsecret(url)}"),
       method: method,
       url: url,
       url_parts: url_parts,
@@ -152,7 +153,7 @@ defmodule Beamdash.Bench do
     validate_rate!(rate)
     if stages && rate, do: raise(ArgumentError, "stages cannot be combined with a rate")
 
-    HTTP.ensure_profile(concurrency)
+    if Enum.any?(steps, &(&1.driver == HTTP)), do: HTTP.ensure_profile(concurrency)
     pools = start_pools(steps, concurrency)
 
     try do
@@ -474,8 +475,22 @@ defmodule Beamdash.Bench do
 
   defp target_at([{ms, to} | rest], t, from) do
     if t < ms,
-      do: from + div((to - from) * t, ms),
+      do: from + ramp(to - from, t, ms),
       else: target_at(rest, t - ms, to)
+  end
+
+  # A rise rounds up, so it reaches its peak before the stage ends (when the rise is less than
+  # the stage's milliseconds). A fall truncates toward zero, so it keeps the higher count
+  # until the stage ends.
+  defp ramp(delta, t, ms) when delta > 0, do: div(delta * t + ms - 1, ms)
+  defp ramp(delta, t, ms), do: div(delta * t, ms)
+
+  # A URL without its userinfo, query and fragment, for labels that are shown and stored.
+  defp unsecret(url) do
+    url
+    |> URI.parse()
+    |> Map.merge(%{userinfo: nil, query: nil, fragment: nil})
+    |> URI.to_string()
   end
 
   # Peak workers and total milliseconds of a list of `{ms, workers}` stages.

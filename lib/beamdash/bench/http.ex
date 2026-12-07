@@ -29,14 +29,21 @@ defmodule Beamdash.Bench.HTTP do
     end
 
     # The profile is shared by every run, so the limit only grows: a run must not lower
-    # the limit another run is using.
-    {:ok, [max_sessions: current]} = :httpc.get_options([:max_sessions], @profile)
-    limit = max(current, max_sessions)
-
-    :httpc.set_options([max_sessions: limit, max_keep_alive_length: limit], @profile)
+    # the limit another run is using. The read and the write take a global lock, so two
+    # runs starting together cannot each read the old limit and the smaller write land last.
+    :global.trans(
+      {{__MODULE__, :profile}, self()},
+      fn ->
+        {:ok, [max_sessions: current]} = :httpc.get_options([:max_sessions], @profile)
+        limit = max(current, max_sessions)
+        :httpc.set_options([max_sessions: limit, max_keep_alive_length: limit], @profile)
+      end,
+      [node()],
+      :infinity
+    )
   end
 
-  # A placeholder can sit in the scheme, so the scheme is checked on every call.
+  # The scheme and host must be literal: a placeholder there is refused when the step is built.
   @impl true
   def run(%{url: url} = step) do
     if URI.parse(url).scheme in ["http", "https"],
@@ -80,7 +87,9 @@ defmodule Beamdash.Bench.HTTP do
   defp expected?(status, expect) when is_integer(expect), do: status == expect
   defp expected?(status, %Range{} = range), do: Enum.member?(range, status)
 
-  defp ssl("https" <> _) do
+  defp ssl(url), do: ssl_options(URI.parse(url).scheme)
+
+  defp ssl_options("https") do
     [
       ssl: [
         verify: :verify_peer,
@@ -93,7 +102,7 @@ defmodule Beamdash.Bench.HTTP do
     ]
   end
 
-  defp ssl(_url), do: []
+  defp ssl_options(_scheme), do: []
 
   defp charlist(value), do: value |> to_string() |> String.to_charlist()
 end

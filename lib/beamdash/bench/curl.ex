@@ -115,7 +115,7 @@ defmodule Beamdash.Bench.Curl do
 
   defp apply_option(state, flag, value) when flag in ["-b", "--cookie"] do
     if String.contains?(value, "="),
-      do: add_header(state, {"Cookie", value}),
+      do: add_cookie(state, value),
       else: throw({:curl, "a cookie file (-b file) is not supported."})
   end
 
@@ -134,6 +134,21 @@ defmodule Beamdash.Bench.Curl do
   defp set_url(_state, _url), do: throw({:curl, "only one URL is supported."})
 
   defp add_header(state, header), do: %{state | headers: state.headers ++ [header]}
+
+  # curl sends every -b as one Cookie header, joined with "; "
+  defp add_cookie(state, value) do
+    index = Enum.find_index(state.headers, fn {name, _} -> String.downcase(name) == "cookie" end)
+
+    case index do
+      nil ->
+        add_header(state, {"Cookie", value})
+
+      index ->
+        {_, previous} = Enum.at(state.headers, index)
+        headers = List.replace_at(state.headers, index, {"Cookie", previous <> "; " <> value})
+        %{state | headers: headers}
+    end
+  end
 
   defp header(value) do
     case String.split(value, ":", parts: 2) do

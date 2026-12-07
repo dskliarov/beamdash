@@ -56,6 +56,11 @@ defmodule Beamdash.BenchTest do
     assert last =~ "undef"
   end
 
+  test "the default label of an HTTP step leaves out userinfo and the query" do
+    step = Bench.http(:get, "http://user:secret@127.0.0.1:1/x?token=abc")
+    assert step.label == "GET http://127.0.0.1:1/x"
+  end
+
   test "an HTTP step is ok for an expected status and an error otherwise", %{base: base} do
     steps = [
       Bench.http(:get, base <> "/ok"),
@@ -822,6 +827,12 @@ defmodule Beamdash.BenchTest do
 
       assert [0, 1] ==
                ramped.steps |> hd() |> Map.get(:series) |> Enum.take(2) |> Enum.map(& &1.workers)
+    end
+
+    test "a stage that ends at a peak reaches it, so a lone stage still runs its workers" do
+      rpc = Bench.rpc(node(), :erlang, :node, [], label: "node")
+      run = Bench.run([rpc], stages: [{500, 1}])
+      assert hd(run.steps).ok > 0
     end
 
     test "stages with a rate, and stages that are malformed, are refused before any worker starts" do

@@ -99,6 +99,11 @@ defmodule Beamdash.Bench.CurlTest do
     assert %{"1" => %{"name" => "Range", "value" => "bytes=0-9"}} = headers
   end
 
+  test "repeated -b values are one Cookie header, joined with a semicolon" do
+    assert {:ok, %{"headers" => headers}} = Curl.to_step("curl -b a=1 -b b=2 http://x/")
+    assert [%{"name" => "Cookie", "value" => "a=1; b=2"}] = Map.values(headers)
+  end
+
   test "-K reads a config file that can hold the request, so it is reported" do
     assert {:error, "curl option -K is not supported."} = Curl.to_step("curl -K conf http://x/")
   end
