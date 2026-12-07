@@ -510,7 +510,12 @@ defmodule Beamdash.Bench do
           acc
         else
           {us, outcome} = timed(step)
-          record(acc, i, outcome, us + lag, second(started, deadline))
+
+          # a call that was not sent (its generator could not be drawn) backs off, so the worker
+          # does not spin through failures
+          if us == nil, do: Process.sleep(100)
+
+          record(acc, i, outcome, if(us, do: us + lag), second(started, deadline))
         end
       end)
 
@@ -548,13 +553,13 @@ defmodule Beamdash.Bench do
   # Drivers return :ok or {:error, reason}; {:ok, _} (as from a plugin's
   # driver) counts as ok, and anything else is an error, not a crash.
   # The latency is the call's alone: the generators are drawn before the clock starts. A
-  # generator that cannot be drawn is that call's error, recorded with a latency of 0 µs. The
-  # plan checks at its start that every generator can be drawn (see check_drawable/1), so this
-  # is only for a value that changes during the run.
+  # generator that cannot be drawn is that call's error, with no latency (nil). The plan checks
+  # at its start that every generator can be drawn (see check_drawable/1), so this is only for a
+  # value that changes during the run.
   defp timed(step) do
     case prepare(step) do
       {:ok, ready} -> :timer.tc(fn -> execute(ready) end)
-      {:error, _} = error -> {0, error}
+      {:error, _} = error -> {nil, error}
     end
   end
 
@@ -582,7 +587,7 @@ defmodule Beamdash.Bench do
   # Latencies go into a histogram keyed by their first three significant
   # digits (the bucket's lower bound, under 0.1% below the value), so memory
   # grows with the spread of latencies, not with the number of calls.
-  # `ticks` holds, per second of the run, {calls, errors, total_us, max_us}: the series the
+  # `ticks` holds, per second of the run, {calls, errors, total_us, max_us, sampled}: the series the
   # run's graphs are drawn from.
   @empty %{
     ok: 0,
@@ -599,22 +604,31 @@ defmodule Beamdash.Bench do
 
   # A check is a named assertion on a response that is ok: it never adds an error.
   # Its outcome is `{:check, passed?}`.
+  # `us` is nil for a call that was not sent: it counts as an error, but has no latency sample.
   defp record(acc, i, outcome, us, sec) do
     s = Map.get(acc, i, @empty)
     errors = if match?({:error, _}, outcome), do: 1, else: 0
+    latency = us || 0
 
-    tick = fn {calls, errs, total, most} ->
-      {calls + 1, errs + errors, total + us, max(most, us)}
+    # `sampled` counts the calls that have a latency; the average divides by those only
+    sampled = if us, do: 1, else: 0
+
+    tick = fn {calls, errs, total, most, n} ->
+      {calls + 1, errs + errors, total + latency, max(most, latency), n + sampled}
     end
 
-    s = %{
-      s
-      | hist: Map.update(s.hist, bucket(us), 1, &(&1 + 1)),
-        max_us: max(s.max_us, us),
-        min_us: if(s.min_us, do: min(s.min_us, us), else: us),
-        sum_us: s.sum_us + us,
-        ticks: Map.update(s.ticks, sec, tick.({0, 0, 0, 0}), tick)
-    }
+    s = %{s | ticks: Map.update(s.ticks, sec, tick.({0, 0, 0, 0, 0}), tick)}
+
+    s =
+      if us,
+        do: %{
+          s
+          | hist: Map.update(s.hist, bucket(us), 1, &(&1 + 1)),
+            max_us: max(s.max_us, us),
+            min_us: if(s.min_us, do: min(s.min_us, us), else: us),
+            sum_us: s.sum_us + us
+        },
+        else: s
 
     s =
       case outcome do
@@ -656,8 +670,8 @@ defmodule Beamdash.Bench do
         checks_total: x.checks_total + y.checks_total,
         checks_passed: x.checks_passed + y.checks_passed,
         ticks:
-          Map.merge(x.ticks, y.ticks, fn _sec, {c1, e1, t1, m1}, {c2, e2, t2, m2} ->
-            {c1 + c2, e1 + e2, t1 + t2, max(m1, m2)}
+          Map.merge(x.ticks, y.ticks, fn _sec, {c1, e1, t1, m1, n1}, {c2, e2, t2, m2, n2} ->
+            {c1 + c2, e1 + e2, t1 + t2, max(m1, m2), n1 + n2}
           end)
       }
     end)
@@ -673,6 +687,8 @@ defmodule Beamdash.Bench do
     Enum.map(indexed, fn {step, i} ->
       s = Map.get(acc, i, @empty)
       calls = s.ok + s.errors
+      # the calls with a latency: the histogram holds one count for each
+      sampled = s |> Map.get(:hist, %{}) |> Map.values() |> Enum.sum()
       sampled? = map_size(s.hist) > 0
 
       %{
@@ -682,7 +698,7 @@ defmodule Beamdash.Bench do
         rps: if(elapsed_ms > 0, do: Float.round(calls * 1000 / elapsed_ms, 1), else: 0.0),
         error_rate: if(calls > 0, do: Float.round(s.errors * 100 / calls, 2), else: 0.0),
         min_us: if(sampled?, do: s.min_us, else: nil),
-        avg_us: if(calls > 0, do: round(s.sum_us / calls), else: nil),
+        avg_us: if(sampled > 0, do: round(s.sum_us / sampled), else: nil),
         p50_us: percentile(s.hist, 0.50),
         p90_us: percentile(s.hist, 0.90),
         p95_us: percentile(s.hist, 0.95),
@@ -725,13 +741,13 @@ defmodule Beamdash.Bench do
     last = ticks |> Map.keys() |> Enum.max()
 
     Enum.map(0..last, fn sec ->
-      {calls, errors, total, most} = Map.get(ticks, sec, {0, 0, 0, 0})
+      {calls, errors, total, most, sampled} = Map.get(ticks, sec, {0, 0, 0, 0, 0})
 
       %{
         sec: sec,
         calls: calls,
         errors: errors,
-        avg_ms: if(calls > 0, do: Float.round(total / calls / 1000, 2), else: 0.0),
+        avg_ms: if(sampled > 0, do: Float.round(total / sampled / 1000, 2), else: 0.0),
         max_ms: Float.round(most / 1000, 2)
       }
     end)

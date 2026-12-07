@@ -54,7 +54,9 @@ defmodule BeamdashWeb.Layouts do
   end
 
   defp kube_connect_label(conn) do
-    checked = length(Map.get(conn, :kube_pods_checked, []))
+    # the checked pods connect only with multiple connections on
+    checked =
+      if Map.get(conn, :multiple), do: length(Map.get(conn, :kube_pods_checked, [])), else: 0
 
     cond do
       Map.get(conn, :connecting) -> "Connecting…"

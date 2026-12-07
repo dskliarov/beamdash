@@ -376,7 +376,14 @@ defmodule Beamdash.Plugins do
     case state.rebuilding[app] do
       {^caller, mref} ->
         Process.demonitor(mref, [:flush])
-        state = %{state | upgrade_tmp: Map.delete(state.upgrade_tmp, app)}
+
+        # an installed build's folder moves into place; any other result leaves its folder behind
+        state =
+          case result do
+            {:ok, _built} -> %{state | upgrade_tmp: Map.delete(state.upgrade_tmp, app)}
+            _ -> drop_upgrade_tmp(state, app)
+          end
+
         upgrade_commit(release(state, app), app, result)
 
       _ ->

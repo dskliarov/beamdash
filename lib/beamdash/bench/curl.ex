@@ -93,7 +93,8 @@ defmodule Beamdash.Bench.Curl do
 
   defp apply_option(state, flag, value)
        when flag in ["-d", "--data", "--data-raw", "--data-binary", "--data-ascii"] do
-    no_file!(value)
+    # --data-raw sends its value as it is, even one that starts with @; the others read a file
+    if flag != "--data-raw", do: no_file!(value)
     %{state | data: state.data ++ [value]}
   end
 

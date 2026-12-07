@@ -82,6 +82,11 @@ defmodule Beamdash.Bench.CurlTest do
              Curl.to_step("curl -sSLk -o out.txt --compressed http://x/")
   end
 
+  test "--data-raw sends a value that starts with @ as it is" do
+    assert {:ok, %{"method" => "post", "body" => "@handle=foo"}} =
+             Curl.to_step("curl --data-raw '@handle=foo' http://x/")
+  end
+
   test "options that need a file or a second request are reported" do
     assert {:error, "curl option -F is not supported."} = Curl.to_step("curl -F a=1 http://x/")
 

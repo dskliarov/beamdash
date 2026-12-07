@@ -1160,6 +1160,29 @@ defmodule Beamdash.BenchTest do
       assert message =~ "BEAMDASH_TEST_UNSET is not set"
     end
 
+    test "a call whose variable is unset during the run is an error, with no latency sample" do
+      System.put_env("BEAMDASH_TEST_GONE", "x")
+
+      steps = [
+        %{
+          "type" => "http",
+          "method" => "get",
+          "url" => "http://127.0.0.1:1/x",
+          "headers" => %{"0" => %{"name" => "X-Key", "value" => "{{$env:BEAMDASH_TEST_GONE}}"}}
+        }
+      ]
+
+      {:ok, [phase]} = Bench.from_plan(plan(steps), node())
+      System.delete_env("BEAMDASH_TEST_GONE")
+
+      %{phases: [%{step: step}]} = Bench.run_plan([%{phase | duration_ms: 300}], [])
+      assert step.ok == 0
+      assert step.errors > 0
+      assert step.min_us == nil
+      assert step.avg_us == nil
+      assert step.last_error =~ "BEAMDASH_TEST_GONE is not set"
+    end
+
     test "a name that is not an environment variable name is refused" do
       assert_raise ArgumentError, fn ->
         Bench.http(:get, "http://127.0.0.1:1/x", headers: [{"A", "{{$env:bad-name}}"}])

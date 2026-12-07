@@ -107,14 +107,16 @@ defmodule BeamdashWeb.BenchLive do
           # the curl text is an import helper: the fields it set are what a scenario keeps
           |> Map.new(fn {step, i} -> {Integer.to_string(i), Map.delete(step, "curl")} end)
 
-        # the name is the key: saving a name again replaces the scenario that has it
-        for old <- socket.assigns.scenarios,
-            old.data["name"] == name,
-            do: Store.delete(:bench_scenarios, old.id)
+        # The name is the key. The rows with the name are read just before the save (so a save
+        # from another tab is seen), and only those are removed, after the new row is recorded: a
+        # failed save leaves the old rows in place.
+        replaced = for old <- recent_scenarios(), old.data["name"] == name, do: old.id
 
         Store.record(:bench_scenarios, [
           %{at: now, node: to_string(node()), data: %{name: name, steps: steps}}
         ])
+
+        for id <- replaced, do: Store.delete(:bench_scenarios, id)
 
         {:noreply,
          assign(socket,
