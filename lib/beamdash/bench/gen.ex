@@ -12,7 +12,8 @@ defmodule Beamdash.Bench.Gen do
       {"$choice": ["a", "b"]}   one of the listed values
       {"$env": "API_TOKEN"}     the value of an environment variable, read at each call
 
-  A generator can sit anywhere in a list or an object, so
+  Only the names above are generators: any other object, such as `{"$set": {...}}` in a
+  MongoDB-style body, is sent as it is. A generator can sit anywhere in a list or an object, so
   `{"id": {"$int": [1, 9]}, "tag": {"$choice": ["x", "y"]}}` is a new object
   on every call. Values come from `:rand`, not from a seed, so two runs differ.
   """
@@ -26,7 +27,7 @@ defmodule Beamdash.Bench.Gen do
 
   @doc "Whether `term` holds a generator anywhere."
   def dynamic?(%{} = map) do
-    dollar_key?(map) or Enum.any?(Map.values(map), &dynamic?/1)
+    generator?(map) or Enum.any?(Map.values(map), &dynamic?/1)
   end
 
   def dynamic?(list) when is_list(list), do: Enum.any?(list, &dynamic?/1)
@@ -164,8 +165,7 @@ defmodule Beamdash.Bench.Gen do
   """
   def validate!(%{} = map) do
     case Map.to_list(map) do
-      [{"$" <> _ = name, arg}] when name in @names -> check!(name, arg)
-      [{"$" <> _ = name, _arg}] -> raise ArgumentError, "unknown generator #{name}"
+      [{name, arg}] when name in @names -> check!(name, arg)
       _ -> :ok
     end
 
@@ -179,15 +179,6 @@ defmodule Beamdash.Bench.Gen do
   end
 
   def validate!(term), do: term
-
-  # A single "$" key is a generator, known or not: an unknown one is refused by
-  # validate!/1 rather than sent as a literal.
-  defp dollar_key?(map) do
-    case Map.to_list(map) do
-      [{"$" <> _, _}] -> true
-      _ -> false
-    end
-  end
 
   defp generator?(map) do
     case Map.to_list(map) do

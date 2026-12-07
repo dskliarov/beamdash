@@ -454,11 +454,15 @@ defmodule Beamdash.BenchTest do
                "Step 1: Pick a step type: RPC, HTTP, SQL or a plugin driver."
     end
 
-    test "a generator with an unknown name or bad arguments is refused" do
-      assert form_error([
-               %{"module" => "erlang", "function" => "node", "args" => ~s([{"$foo": 1}])}
-             ]) =~
-               "unknown generator $foo"
+    test "a generator with bad arguments is refused" do
+      # another $ key is an ordinary object, not a generator
+      assert {:ok, _} =
+               Bench.from_plan(
+                 plan([
+                   %{"module" => "erlang", "function" => "node", "args" => ~s([{"$foo": 1}])}
+                 ]),
+                 node()
+               )
 
       assert form_error([
                %{"module" => "erlang", "function" => "node", "args" => ~s([{"$int": [5, 1]}])}
@@ -546,11 +550,12 @@ defmodule Beamdash.BenchTest do
       assert Gen.generate(%{"a" => [1, "b"]}) == %{"a" => [1, "b"]}
     end
 
-    test "unknown or badly shaped generators are refused" do
-      assert_raise ArgumentError, ~r/unknown generator \$nope/, fn ->
-        Beamdash.Bench.Gen.validate!(%{"$nope" => 1})
-      end
+    test "only the known generator names are generators; other $ keys are sent as they are" do
+      assert %{"$nope" => 1} = Beamdash.Bench.Gen.validate!(%{"$nope" => 1})
+      refute Beamdash.Bench.Gen.dynamic?(%{"$set" => %{"a" => 1}})
+    end
 
+    test "badly shaped known generators are refused" do
       assert_raise ArgumentError, ~r/\$int needs/, fn ->
         Beamdash.Bench.Gen.validate!(%{"$int" => [9, 1]})
       end

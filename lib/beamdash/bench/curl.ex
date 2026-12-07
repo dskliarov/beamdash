@@ -5,19 +5,23 @@ defmodule Beamdash.Bench.Curl do
   The command is split the way a POSIX shell splits it: whitespace separates words, single and
   double quotes group them, a backslash escapes the next character, and a backslash at the end
   of a line continues the command. Options that change what is sent are read: the method, the
-  URL, headers, data, JSON, basic auth, the user agent and cookies. Options that would need a
-  file or a second request (`-F`, `-T`, `-G`, data from `@file`) are reported rather than guessed.
+  URL, headers (including `-e` as Referer, `-r` as Range and `--oauth2-bearer`), data, JSON,
+  basic auth, the user agent and cookies. Options that would need a file, a second request or a
+  config file (`-F`, `-T`, `-G`, `-K`, data from `@file`) are reported rather than guessed.
   Other flags (`-s`, `-k`, `-L`, `--compressed`, ...) do not change the request and are ignored.
   """
 
   alias Beamdash.Bench
 
   @valued_flags ~w(-X --request -H --header -d --data --data-raw --data-binary --data-ascii
-                   --json -u --user -A --user-agent -b --cookie --url)
+                   --json -u --user -A --user-agent -b --cookie --url --oauth2-bearer
+                   -e --referer -r --range)
   # options whose value does not change the request: the value is skipped
   @skip_value ~w(-o --output -m --max-time -w --write-out --connect-timeout -x --proxy
-                 -e --referer -c --cookie-jar --retry --cacert --cert -E --resolve -K --config)
-  @unsupported ~w(-F --form -T --upload-file --data-urlencode -G --get)
+                 -c --cookie-jar --retry --retry-delay --retry-max-time
+                 --max-redirs --limit-rate --max-filesize -Y --speed-limit -y --speed-time
+                 -U --proxy-user --cacert --cert --key --interface -E --resolve)
+  @unsupported ~w(-F --form -T --upload-file --data-urlencode -G --get -K --config)
   @methods ~w(get head post put patch delete)
 
   @doc """
@@ -54,10 +58,10 @@ defmodule Beamdash.Bench.Curl do
   defp unattach([]), do: []
 
   # a value after a flag that takes one is kept as it is, even when it starts with a dash
-  defp unattach([flag, value | rest]) when flag in @valued_flags,
+  defp unattach([flag, value | rest]) when flag in @valued_flags or flag in @skip_value,
     do: [flag, value | unattach(rest)]
 
-  defp unattach(["-" <> <<k, value::binary>> | rest]) when k in ~c"XHduAb" and value != "",
+  defp unattach(["-" <> <<k, value::binary>> | rest]) when k in ~c"XHduAberb" and value != "",
     do: ["-" <> <<k>>, value | unattach(rest)]
 
   defp unattach([word | rest]), do: [word | unattach(rest)]
@@ -116,6 +120,15 @@ defmodule Beamdash.Bench.Curl do
   end
 
   defp apply_option(state, "--url", value), do: set_url(state, value)
+
+  defp apply_option(state, flag, value) when flag in ["-e", "--referer"],
+    do: add_header(state, {"Referer", value})
+
+  defp apply_option(state, flag, value) when flag in ["-r", "--range"],
+    do: add_header(state, {"Range", "bytes=" <> value})
+
+  defp apply_option(state, "--oauth2-bearer", value),
+    do: add_header(state, {"Authorization", "Bearer " <> value})
 
   defp set_url(%{url: nil} = state, url), do: %{state | url: url}
   defp set_url(_state, _url), do: throw({:curl, "only one URL is supported."})

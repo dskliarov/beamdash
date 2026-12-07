@@ -421,12 +421,16 @@ defmodule BeamdashWeb.Connection do
         socket
       ) do
     container = String.trim(container)
+    namespace = String.trim(namespace)
     listed = ["" | Map.get(socket.assigns.conn, :kube_containers) || []]
 
-    if socket.assigns.conn.connecting || container not in listed do
+    # the container, namespace and binary are the ones the page lists: a crafted event cannot
+    # name another binary, which would run in every checked pod
+    if socket.assigns.conn.connecting != nil or container not in listed or
+         namespace != socket.assigns.conn.kube_namespace or
+         binary not in (socket.assigns.conn.kube_binaries || []) do
       {:halt, socket}
     else
-      namespace = String.trim(namespace)
       cluster = socket.assigns.conn.kube_cluster
       pods = connect_pods(socket.assigns.conn)
       save_kube_selection(socket, binary)

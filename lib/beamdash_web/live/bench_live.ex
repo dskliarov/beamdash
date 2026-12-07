@@ -69,11 +69,12 @@ defmodule BeamdashWeb.BenchLive do
 
   @impl true
   def handle_event("change", params, socket) do
+    old = socket.assigns.steps
+
     steps =
-      reset_functions_of_changed_modules(
-        socket.assigns.steps,
-        steps_from(params, socket.assigns.steps)
-      )
+      old
+      |> then(&reset_functions_of_changed_modules(&1, steps_from(params, old)))
+      |> then(&clear_hidden_bodies(old, &1))
 
     {:noreply, assign(socket, steps: steps)}
   end
@@ -658,6 +659,18 @@ defmodule BeamdashWeb.BenchLive do
 
   defp reset_functions_of_changed_modules(_old, new), do: new
 
+  # A method that sends no body hides the body field, so a body typed for a body method is
+  # cleared when the method changes to one of those: the page cannot show it, or fix it.
+  defp clear_hidden_bodies(old, new) when length(old) == length(new) do
+    Enum.zip_with(old, new, fn o, n ->
+      if o["method"] != n["method"] and n["method"] not in ~w(post put patch),
+        do: Map.put(n, "body", ""),
+        else: n
+    end)
+  end
+
+  defp clear_hidden_bodies(_old, new), do: new
+
   defp step_index(raw, socket) do
     case Integer.parse(to_string(raw)) do
       {i, ""} when i >= 0 and i < length(socket.assigns.steps) -> {:ok, i}
@@ -750,7 +763,7 @@ defmodule BeamdashWeb.BenchLive do
           |> Enum.sort_by(fn {key, _} -> index(key) end)
           |> Enum.filter(fn {_key, entry} -> is_map(entry) end)
           |> Enum.take(@max_steps)
-          |> Enum.map(fn {key, entry} -> Map.merge(base_step(base, key), entry) end)
+          |> Enum.map(fn {key, entry} -> Map.merge(base_step(base, key), clean_entry(entry)) end)
 
         if entries == [], do: [blank_step()], else: entries
 
@@ -758,6 +771,37 @@ defmodule BeamdashWeb.BenchLive do
         [blank_step()]
     end
   end
+
+  # A client can send any value: only the step's own fields are kept, and a field keeps its value
+  # only when it has the type the page uses (a string, or the header rows as a map).
+  defp clean_entry(entry) do
+    Enum.reduce(@step_fields, %{}, fn
+      "headers", acc ->
+        case entry["headers"] do
+          rows when is_map(rows) -> Map.put(acc, "headers", clean_rows(rows))
+          _ -> acc
+        end
+
+      field, acc ->
+        case entry[field] do
+          value when is_binary(value) -> Map.put(acc, field, value)
+          _ -> acc
+        end
+    end)
+  end
+
+  defp clean_rows(rows) do
+    for {key, row} <- rows, is_binary(key), is_map(row), into: %{} do
+      {key,
+       %{
+         "name" => text_value(row["name"]),
+         "value" => text_value(row["value"])
+       }}
+    end
+  end
+
+  defp text_value(value) when is_binary(value), do: value
+  defp text_value(_value), do: ""
 
   defp base_step(base, key) do
     i = index(key)
@@ -1113,7 +1157,7 @@ defmodule BeamdashWeb.BenchLive do
                     type="text"
                     name={"steps[#{i}][args]"}
                     value={step["args"]}
-                    title="Strings arrive as binaries"
+                    title="A JSON list. Strings arrive as binaries"
                     placeholder="[]"
                   />
                 </label>
@@ -1485,7 +1529,8 @@ defmodule BeamdashWeb.BenchLive do
             Calls a function on the connected node. Module and function are names such as
             <code>erlang</code>
             and <code>statistics</code>. Arguments are a JSON list, for
-            example <code>[":run_queue"]</code>. Typing a module lists the modules the node has
+            example <code>[[1, 2, 3]]</code>, which is one list argument. Atoms are not JSON
+            values, so a function that takes an atom cannot be called here. Typing a module lists the modules the node has
             loaded that match; pick one to fill the field. Once the module is loaded, its
             functions are listed under the function field, and a click fills it in.
             "Send to" <em>All connected nodes</em>
@@ -1587,7 +1632,7 @@ defmodule BeamdashWeb.BenchLive do
           <dt>OK and Errors</dt>
           <dd>Calls that succeeded and calls that failed, by the step's own rule.</dd>
           <dt>Calls/s</dt>
-          <dd>Successful calls per second over the step's duration.</dd>
+          <dd>Calls per second over the run time, successful and failed together.</dd>
           <dt>p50, p99 and max</dt>
           <dd>
             How long calls took: the median, the 99th percentile and the slowest call, in

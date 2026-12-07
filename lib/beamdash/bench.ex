@@ -525,7 +525,7 @@ defmodule Beamdash.Bench do
   # The second of the run a call ends in. A call that ends after the deadline counts in the
   # run's last second, so that second is not cut short by the calls that finish late.
   defp second(started, deadline) do
-    last = max(div(deadline - started, 1000) - 1, 0)
+    last = max(div(deadline - started - 1, 1000), 0)
     min(div(now_ms() - started, 1000), last)
   end
 

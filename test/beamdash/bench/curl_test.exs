@@ -82,6 +82,36 @@ defmodule Beamdash.Bench.CurlTest do
              Curl.to_step("curl -sSLk -o out.txt --compressed http://x/")
   end
 
+  test "value-taking flags that do not change the request are skipped, not read as the URL" do
+    assert {:ok, %{"url" => "http://x/", "method" => "get"}} =
+             Curl.to_step("curl --max-redirs 3 --limit-rate 1k -m 5 http://x/")
+  end
+
+  test "attached values of -e and -r are read, not dropped" do
+    assert {:ok, %{"headers" => headers}} = Curl.to_step("curl -ehttp://ref/ -r0-99 http://x/")
+    assert %{"0" => %{"name" => "Referer", "value" => "http://ref/"}} = headers
+    assert %{"1" => %{"name" => "Range", "value" => "bytes=0-99"}} = headers
+  end
+
+  test "-e and -r become their headers, since they change the request" do
+    assert {:ok, %{"headers" => headers}} = Curl.to_step("curl -e http://ref/ -r 0-9 http://x/")
+    assert %{"0" => %{"name" => "Referer", "value" => "http://ref/"}} = headers
+    assert %{"1" => %{"name" => "Range", "value" => "bytes=0-9"}} = headers
+  end
+
+  test "-K reads a config file that can hold the request, so it is reported" do
+    assert {:error, "curl option -K is not supported."} = Curl.to_step("curl -K conf http://x/")
+  end
+
+  test "a value after a skipped flag that starts with a dash is kept as the value" do
+    assert {:ok, %{"url" => "http://x/"}} = Curl.to_step("curl -o -Hx http://x/")
+  end
+
+  test "--oauth2-bearer becomes a Bearer Authorization header" do
+    assert {:ok, %{"headers" => %{"0" => %{"name" => "Authorization", "value" => "Bearer abc"}}}} =
+             Curl.to_step("curl --oauth2-bearer abc http://x/")
+  end
+
   test "--data-raw sends a value that starts with @ as it is" do
     assert {:ok, %{"method" => "post", "body" => "@handle=foo"}} =
              Curl.to_step("curl --data-raw '@handle=foo' http://x/")
