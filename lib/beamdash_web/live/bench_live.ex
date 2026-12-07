@@ -48,10 +48,10 @@ defmodule BeamdashWeb.BenchLive do
         editing: 0,
         run_detail: nil,
         tab: :configure,
-        scenarios: if(connected?(socket), do: recent_scenarios(), else: []),
         loaded: nil,
         scenario_name: ""
       )
+      |> load_scenarios()
 
     # read off the mount: asking the Plugins server can wait up to its call timeout
     # the loaded modules, for the RPC step's suggestions: the same list the Trace page uses
@@ -120,8 +120,9 @@ defmodule BeamdashWeb.BenchLive do
         for id <- replaced, do: Store.delete(:bench_scenarios, id)
 
         {:noreply,
-         assign(socket,
-           scenarios: recent_scenarios(),
+         socket
+         |> load_scenarios()
+         |> assign(
            error: nil,
            # the saved scenario is open now, so its close icon shows
            loaded: name,
@@ -132,35 +133,37 @@ defmodule BeamdashWeb.BenchLive do
 
   # Only a scenario the page listed can be deleted, so the id is checked against the list
   def handle_event("delete_scenario", %{"id" => id}, socket) do
-    case Enum.find(socket.assigns.scenarios, &(to_string(&1.id) == to_string(id))) do
-      nil ->
+    case listed_id(socket, id) do
+      :error ->
         {:noreply, assign(socket, error: "That scenario is not in the list.")}
 
-      scenario ->
-        Store.delete(:bench_scenarios, scenario.id)
-        {:noreply, assign(socket, scenarios: recent_scenarios(), error: nil)}
+      {:ok, scenario_id} ->
+        Store.delete(:bench_scenarios, scenario_id)
+        {:noreply, socket |> load_scenarios() |> assign(error: nil)}
     end
   end
 
   # Only a scenario the page listed can be loaded, so the id is checked against it.
   def handle_event("load_scenario", %{"id" => id}, socket) do
-    case Enum.find(socket.assigns.scenarios, &(to_string(&1.id) == to_string(id))) do
-      nil ->
-        {:noreply, assign(socket, error: "That scenario is not in the list.")}
+    with {:ok, scenario_id} <- listed_id(socket, id),
+         %{} = scenario <- Enum.find(recent_scenarios(), &(&1.id == scenario_id)) do
+      steps = steps_from(%{"steps" => scenario.data["steps"]})
 
-      scenario ->
-        steps = steps_from(%{"steps" => scenario.data["steps"]})
-
+      {:noreply,
+       assign(socket,
+         steps: steps,
+         # loaded steps show as text; a step opens for editing only on Edit or Add step
+         editing: nil,
+         loaded: scenario.data["name"],
+         scenario_name: scenario.data["name"] || "",
+         error: nil,
+         tab: :configure
+       )}
+    else
+      # the list is read again, so a row another tab deleted goes from the page
+      _ ->
         {:noreply,
-         assign(socket,
-           steps: steps,
-           # loaded steps show as text; a step opens for editing only on Edit or Add step
-           editing: nil,
-           loaded: scenario.data["name"],
-           scenario_name: scenario.data["name"] || "",
-           error: nil,
-           tab: :configure
-         )}
+         socket |> load_scenarios() |> assign(error: "That scenario is not in the list.")}
     end
   end
 
@@ -576,6 +579,25 @@ defmodule BeamdashWeb.BenchLive do
     if Process.whereis(Store), do: Store.query(:bench, limit: @recent_runs), else: []
   end
 
+  # The list is a stream, so the page keeps no copy of it. Only the ids are kept, to check
+  # that an id a client sends is one the page listed.
+  defp load_scenarios(socket) do
+    list = if connected?(socket), do: recent_scenarios(), else: []
+
+    socket
+    |> stream(:scenarios, list, reset: true)
+    |> assign(scenario_count: length(list), scenario_ids: MapSet.new(list, & &1.id))
+  end
+
+  defp listed_id(socket, id) do
+    with {int, ""} <- Integer.parse(to_string(id)),
+         true <- MapSet.member?(socket.assigns.scenario_ids, int) do
+      {:ok, int}
+    else
+      _ -> :error
+    end
+  end
+
   defp recent_scenarios do
     if storing?(), do: Store.query(:bench_scenarios, limit: @listed_scenarios), else: []
   end
@@ -862,10 +884,10 @@ defmodule BeamdashWeb.BenchLive do
         </p>
         <p :if={@loaded} class="muted small" role="status">Open: “{@loaded}”.</p>
 
-        <p :if={storing?() and @scenarios == []} class="muted small">
+        <p :if={storing?() and @scenario_count == 0} class="muted small">
           No saved scenarios yet. Set up the steps below and save them with a name.
         </p>
-        <table :if={@scenarios != []} class="bench-results">
+        <table :if={@scenario_count > 0} class="bench-results">
           <thead>
             <tr>
               <th>Name</th>
@@ -874,8 +896,8 @@ defmodule BeamdashWeb.BenchLive do
               <th></th>
             </tr>
           </thead>
-          <tbody>
-            <tr :for={scenario <- @scenarios}>
+          <tbody id="bench-scenario-rows" phx-update="stream">
+            <tr :for={{dom_id, scenario} <- @streams.scenarios} id={dom_id}>
               <td>{scenario.data["name"]}</td>
               <td>{format_at(scenario.at)}</td>
               <td>{map_size(scenario.data["steps"] || %{})}</td>

@@ -45,7 +45,7 @@ defmodule Beamdash.Bench.Curl do
 
   defp parse(text) do
     words = split(text, nil, []) |> drop_command() |> unattach()
-    state = %{method: nil, url: nil, headers: [], data: [], json: nil, head: false}
+    state = %{method: nil, url: nil, headers: [], data: [], json: nil, head: false, removed: []}
     read(words, state) |> finish()
   catch
     {:curl, message} -> {:error, message}
@@ -92,8 +92,18 @@ defmodule Beamdash.Bench.Curl do
   defp apply_option(state, flag, value) when flag in ["-X", "--request"],
     do: %{state | method: String.upcase(value)}
 
-  defp apply_option(state, flag, value) when flag in ["-H", "--header"],
-    do: add_header(state, header(value))
+  # `-H 'Name:'` (a colon and nothing after it) removes the headers of that name, as curl does
+  defp apply_option(state, flag, value) when flag in ["-H", "--header"] do
+    case String.split(value, ":", parts: 2) do
+      [name, content] ->
+        if String.trim(content) == "",
+          do: remove_header(state, String.trim(name)),
+          else: add_header(state, header(value))
+
+      _ ->
+        add_header(state, header(value))
+    end
+  end
 
   defp apply_option(state, flag, value)
        when flag in ["-d", "--data", "--data-raw", "--data-binary", "--data-ascii"] do
@@ -135,6 +145,17 @@ defmodule Beamdash.Bench.Curl do
 
   defp add_header(state, header), do: %{state | headers: state.headers ++ [header]}
 
+  # the lower-cased name is kept, so a default that would add that header is not sent either
+  defp remove_header(state, name) do
+    name = String.downcase(name)
+
+    %{
+      state
+      | headers: Enum.reject(state.headers, &(String.downcase(elem(&1, 0)) == name)),
+        removed: [name | state.removed]
+    }
+  end
+
   # curl sends every -b as one Cookie header, joined with "; "
   defp add_cookie(state, value) do
     index = Enum.find_index(state.headers, fn {name, _} -> String.downcase(name) == "cookie" end)
@@ -153,7 +174,8 @@ defmodule Beamdash.Bench.Curl do
   defp header(value) do
     case String.split(value, ":", parts: 2) do
       [name, content] -> {String.trim(name), String.trim(content)}
-      [name] -> {String.trim(name), ""}
+      # -H 'Name;' sends the header with an empty value
+      [name] -> {name |> String.trim_trailing(";") |> String.trim(), ""}
     end
   end
 
@@ -168,6 +190,12 @@ defmodule Beamdash.Bench.Curl do
     body = body(state)
     method = (state.method && String.downcase(state.method)) || default_method(state, body)
 
+    # the form always has a media type for a body, so a body cannot go without one
+    # a Content-Type removed and then set again by a later -H is sent, so only a removal that is
+    # still in effect is refused
+    if "content-type" in state.removed and body != nil and content_type(state.headers) == nil,
+      do: throw({:curl, "removing Content-Type from a request with a body is not supported."})
+
     if method in @methods,
       do:
         {:ok,
@@ -177,7 +205,8 @@ defmodule Beamdash.Bench.Curl do
            headers: state.headers,
            body: body,
            json: state.json,
-           data: state.data
+           data: state.data,
+           removed: state.removed
          }},
       else: {:error, "The method #{String.upcase(method)} is not supported."}
   end
@@ -193,6 +222,14 @@ defmodule Beamdash.Bench.Curl do
   # --- the fields the form stores ---
 
   defp fields(%{method: method, url: url, headers: headers, body: body} = command) do
+    # --json asks for a JSON answer too, unless a header already says what to accept, or the
+    # command removed Accept with -H 'Accept:'
+    headers =
+      if command.json && "accept" not in command.removed &&
+           !Enum.any?(headers, &(String.downcase(elem(&1, 0)) == "accept")),
+         do: headers ++ [{"Accept", "application/json"}],
+         else: headers
+
     declared = content_type(headers)
 
     media =

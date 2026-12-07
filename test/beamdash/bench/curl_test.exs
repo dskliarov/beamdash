@@ -104,6 +104,46 @@ defmodule Beamdash.Bench.CurlTest do
     assert [%{"name" => "Cookie", "value" => "a=1; b=2"}] = Map.values(headers)
   end
 
+  test "--json asks for a JSON answer, unless a header already says what to accept" do
+    assert {:ok, %{"headers" => %{"0" => %{"name" => "Accept", "value" => "application/json"}}}} =
+             Curl.to_step("curl --json '{}' http://x/")
+
+    assert {:ok, %{"headers" => headers}} =
+             Curl.to_step("curl --json '{}' -H 'accept: text/plain' http://x/")
+
+    assert [%{"name" => "accept", "value" => "text/plain"}] = Map.values(headers)
+  end
+
+  test "a header removed with -H 'Name:' is not put back by a default" do
+    assert {:ok, %{"headers" => headers} = step} =
+             Curl.to_step("curl --json '{}' -H 'Accept:' http://x/")
+
+    assert headers == %{}
+    assert step["media_type"] == "application/json"
+
+    # a body always has a media type in the form, so removing Content-Type with one is refused
+    assert {:error, _} = Curl.to_step("curl --json '{}' -H 'Content-Type:' http://x/")
+  end
+
+  test "-H 'Name:' removes the headers of that name, and -H 'Name;' sends an empty one" do
+    assert {:ok, %{"headers" => headers}} =
+             Curl.to_step("curl -H 'X-Trace: a' -H 'x-trace:' -H 'Other: b' http://x/")
+
+    assert [%{"name" => "Other", "value" => "b"}] = Map.values(headers)
+
+    assert {:ok, %{"headers" => empty}} = Curl.to_step("curl -H 'X-Empty;' http://x/")
+    assert [%{"name" => "X-Empty", "value" => ""}] = Map.values(empty)
+  end
+
+  test "removing Content-Type from a request with a body is reported, not guessed" do
+    assert {:error, "removing Content-Type from a request with a body is not supported."} =
+             Curl.to_step("curl -d 'a=b' -H 'Content-Type:' http://x/")
+
+    # set again after the removal, it is sent, as curl sends it
+    assert {:ok, %{"media_type" => "text/plain"}} =
+             Curl.to_step("curl -H 'Content-Type:' -H 'Content-Type: text/plain' -d x http://x/")
+  end
+
   test "-K reads a config file that can hold the request, so it is reported" do
     assert {:error, "curl option -K is not supported."} = Curl.to_step("curl -K conf http://x/")
   end

@@ -87,7 +87,8 @@ defmodule Beamdash.Bench.HTTP do
   defp expected?(status, expect) when is_integer(expect), do: status == expect
   defp expected?(status, %Range{} = range), do: Enum.member?(range, status)
 
-  defp ssl(url), do: ssl_options(URI.parse(url).scheme)
+  @doc false
+  def ssl(url), do: ssl_options(URI.parse(url).scheme)
 
   defp ssl_options("https") do
     [

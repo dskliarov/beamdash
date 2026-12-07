@@ -20,6 +20,8 @@ defmodule Beamdash.BenchLiveTest do
   end
 
   # the same keys as Beamdash.Test.Fixture.with_conn/1, so the header can render
+  defp stored_scenarios, do: Beamdash.Store.query(:bench_scenarios, limit: 1_000)
+
   defp connected,
     do: %{
       server: Beamdash.Target,
@@ -512,7 +514,7 @@ defmodule Beamdash.BenchLiveTest do
                BenchLive.handle_event("save_scenario", %{"name" => "x"}, socket)
 
       assert same.assigns.error == "Storing is off, so the scenario was not saved."
-      assert same.assigns.scenarios == []
+      assert same.assigns.scenario_count == 0
     end
   end
 
@@ -540,7 +542,8 @@ defmodule Beamdash.BenchLiveTest do
       assert {:noreply, saved} =
                BenchLive.handle_event("save_scenario", %{"name" => "  "}, socket)
 
-      assert [%{data: %{"name" => "Scenario " <> _}}] = saved.assigns.scenarios
+      assert saved.assigns.scenario_count == 1
+      assert html(saved) =~ "Scenario "
       assert saved.assigns.error == nil
     end
 
@@ -557,8 +560,7 @@ defmodule Beamdash.BenchLiveTest do
       {:noreply, saved} =
         BenchLive.handle_event("save_scenario", %{"name" => "warm up"}, socket)
 
-      [listed] = saved.assigns.scenarios
-      assert listed.data["name"] == "warm up"
+      assert saved.assigns.scenario_count == 1
 
       page = html(saved)
       assert page =~ ~s(id="bench-scenarios")
@@ -572,7 +574,7 @@ defmodule Beamdash.BenchLiveTest do
       assert {:noreply, loaded} =
                BenchLive.handle_event(
                  "load_scenario",
-                 %{"id" => to_string(listed.id)},
+                 %{"id" => to_string(hd(stored_scenarios()).id)},
                  changed
                )
 
@@ -604,7 +606,7 @@ defmodule Beamdash.BenchLiveTest do
                BenchLive.handle_event("save_scenario", %{"name" => name}, socket)
 
       assert same.assigns.error == "A scenario name is at most 60 characters."
-      assert same.assigns.scenarios == []
+      assert same.assigns.scenario_count == 0
     end
   end
 
@@ -1005,20 +1007,42 @@ defmodule Beamdash.BenchLiveTest do
   end
 
   describe "the scenario name and the open run" do
+    setup do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "beamdash_bench_name_#{System.unique_integer([:positive])}_#{System.os_time(:nanosecond)}"
+        )
+
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      start_supervised!(
+        {Beamdash.Store, path: Path.join(dir, "events.sqlite3"), purge_interval: :infinity}
+      )
+
+      :ok
+    end
+
     test "loading a scenario fills the name box with the scenario's name" do
-      scenario = %{
-        id: 7,
-        at: System.os_time(:millisecond),
-        node: "n@h",
-        data: %{
-          "name" => "smoke",
-          "steps" => %{"0" => %{"type" => "rpc", "module" => "erlang", "function" => "node"}}
+      Beamdash.Store.record(:bench_scenarios, [
+        %{
+          at: System.os_time(:millisecond),
+          node: "n@h",
+          data: %{
+            "name" => "smoke",
+            "steps" => %{"0" => %{"type" => "rpc", "module" => "erlang", "function" => "node"}}
+          }
         }
-      }
+      ])
 
-      socket = Phoenix.Component.assign(socket(connected()), scenarios: [scenario])
+      [%{id: id}] = stored_scenarios()
 
-      assert {:noreply, socket} = BenchLive.handle_event("load_scenario", %{"id" => "7"}, socket)
+      # mounted after the record, so the page lists it
+      socket = socket(connected())
+
+      assert {:noreply, socket} =
+               BenchLive.handle_event("load_scenario", %{"id" => to_string(id)}, socket)
+
       assert socket.assigns.scenario_name == "smoke"
       assert html(socket) =~ ~r/name="name"\s+value="smoke"/
     end
@@ -1062,12 +1086,12 @@ defmodule Beamdash.BenchLiveTest do
       {:noreply, page} = BenchLive.handle_event("save_scenario", %{"name" => name}, page)
       {:noreply, page} = BenchLive.handle_event("save_scenario", %{"name" => name}, page)
 
-      assert [%{id: id}] = Enum.filter(page.assigns.scenarios, &(&1.data["name"] == name))
+      assert [%{id: id}] = Enum.filter(stored_scenarios(), &(&1.data["name"] == name))
 
       {:noreply, page} =
         BenchLive.handle_event("delete_scenario", %{"id" => to_string(id)}, page)
 
-      refute Enum.any?(page.assigns.scenarios, &(&1.data["name"] == name))
+      refute Enum.any?(stored_scenarios(), &(&1.data["name"] == name))
     end
 
     test "a second close with no run open changes nothing" do

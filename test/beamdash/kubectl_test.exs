@@ -773,4 +773,28 @@ defmodule Beamdash.KubectlTest do
 
     make_ref()
   end
+
+  describe "closing a tunnel" do
+    test "erases its own EPMD entry, but keeps a newer tunnel's entry for the same node" do
+      key = {:beamdash_epmd, :target, :"guard-test", "guard-host"}
+      on_exit(fn -> :persistent_term.erase(key) end)
+
+      tunnel = %Beamdash.Kubectl.Tunnel{
+        epmd_port: nil,
+        dist_port: nil,
+        epmd_key: key,
+        dist_local: 1000
+      }
+
+      # a newer tunnel to the same node has taken the key
+      :persistent_term.put(key, 2000)
+      assert :ok = Beamdash.Kubectl.close(tunnel)
+      assert :persistent_term.get(key) == 2000
+
+      # our own entry is erased
+      :persistent_term.put(key, 1000)
+      assert :ok = Beamdash.Kubectl.close(tunnel)
+      assert :persistent_term.get(key, nil) == nil
+    end
+  end
 end
