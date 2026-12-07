@@ -208,7 +208,8 @@ defmodule Beamdash.Plugin do
   applications of each connection every 10 seconds and this function
   uses those, so an application started or stopped on a node shows up
   here within that time. Only a node connected since the last read is
-  asked right away, here, so a fresh connection is never missed.
+  asked right away, here. A node that doesn't answer counts as running
+  nothing until the next read.
 
   `opts` take `plugins:`, the `Beamdash.Plugins` server, and
   `connections:`, a function that lists the connections instead of
@@ -235,19 +236,30 @@ defmodule Beamdash.Plugin do
 
   # Reads the running applications of the nodes the plugins server hasn't
   # seen yet, in parallel, and hands them to it so the next call finds them.
+  # A node that fails to answer is recorded as running nothing, so the next
+  # call doesn't wait on it again; the next sweep reads it afresh.
   defp read_missing(plugins, connected, apps) do
     connected
     |> Enum.map(& &1.node)
     |> Enum.uniq()
     |> Enum.reject(&Map.has_key?(apps, &1))
-    |> Task.async_stream(&{&1, Apps.running(&1)}, timeout: 10_000, on_timeout: :kill_task)
+    |> Task.async_stream(fn node -> {node, Apps.running(node)} end,
+      timeout: 10_000,
+      on_timeout: :kill_task,
+      zip_input_on_exit: true
+    )
     |> Enum.reduce(%{}, fn
       {:ok, {node, {:ok, running}}}, acc ->
         Plugins.put_apps(plugins, node, running)
         Map.put(acc, node, running)
 
-      _, acc ->
-        acc
+      {:ok, {node, _error}}, acc ->
+        Plugins.put_apps(plugins, node, [])
+        Map.put(acc, node, [])
+
+      {:exit, {node, _reason}}, acc ->
+        Plugins.put_apps(plugins, node, [])
+        Map.put(acc, node, [])
     end)
   end
 

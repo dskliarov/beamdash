@@ -70,6 +70,8 @@ defmodule Beamdash.Plugins do
             startup: nil,
             # node => [{app, vsn}] of every connected connection, see sweep_apps/1
             apps: %{},
+            # monitor ref of the sweep task while it runs
+            sweep: nil,
             # returns the connected connections; tests pass their own
             connections: &Beamdash.Connections.connected/0
 
@@ -447,15 +449,25 @@ defmodule Beamdash.Plugins do
 
   # The next sweep is scheduled when this one ends, so a slow node (an rpc
   # can take up to its 5 s timeout) never makes two of them overlap.
-  def handle_info(:sweep_apps, state) do
-    sweep_apps(state)
-    {:noreply, state}
+  def handle_info(:sweep_apps, state), do: {:noreply, sweep_apps(state)}
+
+  # The sweep task reports `{:ok, nodes, apps}`, or `:error` when it failed. The apps it read
+  # are merged over the known ones, and only the nodes it saw connected are kept.
+  def handle_info({:swept_apps, result}, state) do
+    state = end_sweep(state)
+
+    apps =
+      case result do
+        {:ok, nodes, swept} -> state.apps |> Map.merge(swept) |> Map.take(nodes)
+        :error -> state.apps
+      end
+
+    {:noreply, %{state | apps: apps}}
   end
 
-  def handle_info({:swept_apps, apps}, state) do
-    Process.send_after(self(), :sweep_apps, state.refresh_ms)
-    {:noreply, if(apps == :error, do: state, else: %{state | apps: apps})}
-  end
+  # The sweep task died before it reported, so the next sweep is still scheduled.
+  def handle_info({:DOWN, ref, :process, _, _}, %{sweep: ref} = state),
+    do: {:noreply, end_sweep(state)}
 
   # the install task's result (it sent its own messages to the caller)
   def handle_info({ref, _result}, %{installing: %{task: ref}} = state) do
@@ -1335,30 +1347,54 @@ defmodule Beamdash.Plugins do
   end
 
   # Reads the running applications of every connected connection in one
-  # task and sends them back as `{:swept_apps, %{node => running}}`. A node
-  # that doesn't answer is left out, so a later `Beamdash.Plugin.connections/2`
-  # tries it again itself. Whatever goes wrong, the task still reports back
-  # (with `:error`), because the next sweep is only scheduled then.
+  # task and sends back `{:swept_apps, {:ok, nodes, %{node => running}}}`.
+  # A node that doesn't answer maps to `[]` (it runs nothing until the next
+  # sweep), so `Beamdash.Plugin.connections/2` doesn't wait on it again.
+  # Whatever goes wrong, the task still reports `:error`. The next sweep is
+  # scheduled when this one ends, by `end_sweep/1`, and the monitor covers a
+  # task that is killed before it reports.
   defp sweep_apps(state) do
     server = self()
     connections = state.connections
 
-    Task.Supervisor.start_child(state.task_sup, fn ->
-      apps =
-        try do
-          connections.()
-          |> Enum.map(& &1.node)
-          |> Enum.uniq()
-          |> Task.async_stream(&{&1, Apps.running(&1)}, timeout: 10_000, on_timeout: :kill_task)
-          |> Enum.reduce(%{}, fn
-            {:ok, {node, {:ok, running}}}, acc -> Map.put(acc, node, running)
-            _, acc -> acc
-          end)
-        catch
-          _, _ -> :error
-        end
+    result =
+      Task.Supervisor.start_child(state.task_sup, fn ->
+        reply =
+          try do
+            nodes = connections.() |> Enum.map(& &1.node) |> Enum.uniq()
+            {:ok, nodes, read_running(nodes)}
+          catch
+            _, _ -> :error
+          end
 
-      send(server, {:swept_apps, apps})
+        send(server, {:swept_apps, reply})
+      end)
+
+    case result do
+      {:ok, pid} -> %{state | sweep: Process.monitor(pid)}
+      {:error, _} -> end_sweep(state)
+    end
+  end
+
+  # Ends the sweep in progress, if any, and schedules the next one.
+  defp end_sweep(state) do
+    if state.sweep, do: Process.demonitor(state.sweep, [:flush])
+    Process.send_after(self(), :sweep_apps, state.refresh_ms)
+    %{state | sweep: nil}
+  end
+
+  # node => running apps for each node; a node that fails to answer maps to []
+  defp read_running(nodes) do
+    nodes
+    |> Task.async_stream(fn node -> {node, Apps.running(node)} end,
+      timeout: 10_000,
+      on_timeout: :kill_task,
+      zip_input_on_exit: true
+    )
+    |> Enum.reduce(%{}, fn
+      {:ok, {node, {:ok, running}}}, acc -> Map.put(acc, node, running)
+      {:ok, {node, _error}}, acc -> Map.put(acc, node, [])
+      {:exit, {node, _reason}}, acc -> Map.put(acc, node, [])
     end)
   end
 

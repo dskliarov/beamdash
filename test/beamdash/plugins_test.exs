@@ -1398,9 +1398,28 @@ defmodule Beamdash.PluginsTest do
       # The server's sweeps now see no connection at all, as if every
       # connection had been made since the last one.
       :sys.replace_state(ctx.server, &%{&1 | connections: fn -> [] end})
-      eventually(fn -> :sys.get_state(ctx.server).apps == %{} end)
+      # wait for a sweep that was already running with the old connections to report, so it
+      # can't refill the cache after this check; later sweeps see no connections
+      eventually(fn ->
+        state = :sys.get_state(ctx.server)
+        state.sweep == nil and state.apps == %{}
+      end)
 
       assert [%{server: :conn_a}] = Plugin.connections(:hello_plugin, ctx.opts)
+    end
+
+    test "a sweep whose task is killed before it reports is followed by another", ctx do
+      test = self()
+
+      # every sweep dies at once, before it reports
+      :sys.replace_state(ctx.server, fn state ->
+        %{state | connections: fn -> send(test, :swept) && Process.exit(self(), :kill) end}
+      end)
+
+      assert_receive :swept, 1_000
+      assert_receive :swept, 1_000
+
+      :sys.replace_state(ctx.server, &%{&1 | connections: ctx.opts[:connections]})
     end
 
     test "follows the applications as they start and stop", ctx do
