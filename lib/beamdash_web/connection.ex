@@ -43,6 +43,9 @@ defmodule BeamdashWeb.Connection do
   # bar of each page mounted soon after fills without running kubectl again
   @kube_cache {__MODULE__, :kube_cache}
   @kube_cache_ms 60_000
+  # a connect (one pod, or one saved connection in a batch) is given this long;
+  # one that runs past it is that entry's error
+  @connect_timeout 300_000
   @progress_ms 1_000
 
   def on_mount(:default, _params, session, socket) do
@@ -84,6 +87,7 @@ defmodule BeamdashWeb.Connection do
           kube_namespaces: [],
           kube_pod: "",
           kube_pods: nil,
+          kube_pods_checked: [],
           kube_pods_listing: false,
           kube_target:
             if(status == :connected,
@@ -116,7 +120,14 @@ defmodule BeamdashWeb.Connection do
         do: send(self(), :beamdash_restore_saved_kube)
     end
 
-    {:cont, socket}
+    # A page opened or refreshed with no connection goes to the root. The root and Settings
+    # (where a connection is set up) stay.
+    # A connection that is coming back (a reconnect is running) is waited for, as the tick does.
+    if connected?(socket) and status != :connected and
+         socket.assigns.conn.reconnecting == nil and
+         socket.view not in [BeamdashWeb.HomeLive, BeamdashWeb.SettingsLive],
+       do: {:halt, redirect(socket, to: "/")},
+       else: {:cont, socket}
   end
 
   @doc false
@@ -215,6 +226,7 @@ defmodule BeamdashWeb.Connection do
          kube_namespace: "",
          kube_namespaces: [],
          kube_pods: nil,
+         kube_pods_checked: [],
          kube_pods_listing: false,
          kube_restore_ref: nil,
          kube_pod: "",
@@ -255,6 +267,7 @@ defmodule BeamdashWeb.Connection do
         kube_namespace: namespace,
         kube_pods_listing: true,
         kube_pods: nil,
+        kube_pods_checked: [],
         kube_pod: "",
         kube_containers: nil,
         kube_container: nil,
@@ -296,6 +309,59 @@ defmodule BeamdashWeb.Connection do
        {:pod, pod},
        Settings.kube_selection()
      )}
+  end
+
+  # With multiple connections on, the pod list is checkboxes. The first checked
+  # pod is the one whose containers and binaries are listed; the connect uses
+  # that binary for every checked pod.
+  def handle_event("select_kube_pods", %{"namespace" => namespace} = params, socket) do
+    conn = socket.assigns.conn
+    namespace = String.trim(namespace)
+    listed = Map.get(conn, :kube_pods) || []
+    picked = params |> Map.get("pods", []) |> List.wrap() |> Enum.filter(&(&1 in listed))
+
+    checked =
+      Enum.filter(conn.kube_pods_checked, &(&1 in picked)) ++ (picked -- conn.kube_pods_checked)
+
+    first = List.first(checked, "")
+
+    cleared =
+      update(socket,
+        kube_pods_checked: checked,
+        kube_pod: first,
+        kube_containers: nil,
+        kube_container: nil,
+        kube_binaries: nil,
+        kube_binary: nil,
+        error: nil
+      )
+
+    cond do
+      namespace != conn.kube_namespace ->
+        {:halt, socket}
+
+      checked == [] ->
+        {:halt, cleared}
+
+      first == conn.kube_pod and conn.kube_binaries != nil ->
+        {:halt, update(socket, kube_pods_checked: checked)}
+
+      true ->
+        Settings.put_kube_selection(%{
+          "cluster" => conn.kube_cluster,
+          "namespace" => namespace,
+          "pod" => first
+        })
+
+        {:halt,
+         start_kube_listing(
+           cleared,
+           conn.kube_cluster,
+           namespace,
+           {:pod, first},
+           Settings.kube_selection()
+         )}
+    end
   end
 
   # the container dropdown only shows for a pod with more than one
@@ -355,31 +421,63 @@ defmodule BeamdashWeb.Connection do
         socket
       ) do
     container = String.trim(container)
+    namespace = String.trim(namespace)
     listed = ["" | Map.get(socket.assigns.conn, :kube_containers) || []]
 
-    if socket.assigns.conn.connecting || container not in listed do
+    # the container, namespace and binary are the ones the page lists: a crafted event cannot
+    # name another binary, which would run in every checked pod
+    if socket.assigns.conn.connecting != nil or container not in listed or
+         namespace != socket.assigns.conn.kube_namespace or
+         binary not in (socket.assigns.conn.kube_binaries || []) do
       {:halt, socket}
     else
-      namespace = String.trim(namespace)
-      pod = socket.assigns.conn.kube_pod
       cluster = socket.assigns.conn.kube_cluster
+      pods = connect_pods(socket.assigns.conn)
       save_kube_selection(socket, binary)
-
-      ctx = %{
-        cluster: cluster,
-        namespace: namespace,
-        pod: pod,
-        container: container,
-        binary: binary,
-        server: Connections.target_for_connect()
-      }
-
       pid = self()
 
-      {:ok, _} =
-        Task.start(fn -> send(pid, {:beamdash_kube_connected, ctx, connect_kubectl(ctx)}) end)
+      ctxs =
+        Enum.zip(pods, Connections.targets_for_connect(length(pods)))
+        |> Enum.map(fn {pod, server} ->
+          %{
+            cluster: cluster,
+            namespace: namespace,
+            pod: pod,
+            container: container,
+            binary: binary,
+            server: server
+          }
+        end)
 
-      {:halt, put_progress(socket, :connecting, progress_step("Connecting…", nil))}
+      {:ok, _} =
+        Task.start(fn ->
+          # on_timeout: a pod that hangs is that pod's error, and the batch still
+          # finishes. An ordered stream lines each result up with its ctx.
+          results =
+            ctxs
+            |> Task.async_stream(&connect_pod/1,
+              timeout: @connect_timeout,
+              on_timeout: :kill_task,
+              ordered: true
+            )
+            |> Enum.zip(ctxs)
+            |> Enum.map(fn
+              {{:ok, result}, _ctx} ->
+                result
+
+              {{:exit, :timeout}, ctx} ->
+                abandon_connect(ctx.server)
+                {ctx, {:error, :connect_timeout}}
+
+              {{:exit, reason}, ctx} ->
+                {ctx, {:error, reason}}
+            end)
+
+          send(pid, {:beamdash_kube_batch, results})
+        end)
+
+      label = if length(pods) > 1, do: "Connecting #{length(pods)} pods…", else: "Connecting…"
+      {:halt, put_progress(socket, :connecting, progress_step(label, nil))}
     end
   end
 
@@ -451,7 +549,7 @@ defmodule BeamdashWeb.Connection do
 
   def handle_info(:beamdash_conn_tick, socket) do
     Process.send_after(self(), :beamdash_conn_tick, @refresh_ms)
-    {:halt, refresh(socket)}
+    {:halt, socket |> leave_if_all_lost() |> refresh()}
   end
 
   # The event does not say which connection it is about, so the bar is
@@ -497,6 +595,7 @@ defmodule BeamdashWeb.Connection do
         kube_namespaces: [],
         kube_progress: nil,
         kube_pods: nil,
+        kube_pods_checked: [],
         kube_pods_listing: false,
         kube_restore_ref: nil,
         kube_pod: "",
@@ -560,58 +659,26 @@ defmodule BeamdashWeb.Connection do
       else: {:halt, socket}
   end
 
-  def handle_info({:beamdash_kube_connected, ctx, result}, socket) do
-    if match?({:error, _}, result), do: Connections.discard(ctx.server)
+  def handle_info({:beamdash_kube_connected, ctx, result}, socket),
+    do: {:halt, finish_kube_connect(socket, ctx, result)}
 
-    case result do
-      {:error, :cancelled} ->
-        {:halt, update(socket, connecting: nil)}
+  def handle_info({:beamdash_kube_batch, results}, socket) do
+    [{first, _} | _] = results
 
-      {:ok, info} ->
-        save_kube_connection(ctx, info)
-        Connections.broadcast()
+    socket =
+      results
+      |> Enum.reduce(socket, fn {ctx, result}, acc ->
+        finish_kube_connect(acc, ctx, result, false)
+      end)
+      |> update(connecting: nil, kube_pod: first.pod, error: batch_error(results))
 
-        {:halt,
-         socket
-         |> update(
-           error: nil,
-           connecting: nil,
-           kube_namespace: ctx.namespace,
-           kube_pod: ctx.pod,
-           kube_container: ctx.container,
-           kube_binary: ctx.binary,
-           saved: LastConnection.list()
-         )
-         |> to_system(info.node)}
+    socket =
+      case Enum.find(results, &match?({_, {:ok, _}}, &1)) do
+        {_ctx, {:ok, info}} -> to_system(socket, info.node)
+        nil -> select_existing(socket, results)
+      end
 
-      {:error, {:saved_pod_unavailable, reason}} ->
-        {:halt, saved_pod_unavailable(socket, ctx, reason)}
-
-      {:error, {:already_connected, node}} ->
-        socket =
-          case Connections.find_node(Atom.to_string(node)) do
-            %{node: existing} ->
-              socket
-              |> to_node(existing)
-              |> update(notice: "#{existing} is already connected, so it is selected.")
-
-            nil ->
-              update(socket, error: "#{node} is already connected.")
-          end
-
-        {:halt, update(socket, connecting: nil)}
-
-      {:error, reason} ->
-        {:halt,
-         update(socket,
-           error: Format.error(reason),
-           connecting: nil,
-           kube_namespace: ctx.namespace,
-           kube_pod: ctx.pod,
-           kube_container: ctx.container,
-           kube_binary: ctx.binary
-         )}
-    end
+    {:halt, socket}
   end
 
   def handle_info({:beamdash_connecting, server, step}, socket) do
@@ -704,13 +771,28 @@ defmodule BeamdashWeb.Connection do
 
     {:ok, _} =
       Task.start(fn ->
+        # As in the kube batch: a hung or crashed entry is its own error, and the
+        # ordered stream lines each result up with its entry and server.
         results =
           work
           |> Task.async_stream(
-            fn {entry, server} -> {entry, server, connect_batch_entry(entry, server)} end,
-            timeout: :infinity
+            fn {entry, server} -> {entry, server, connect_entry(entry, server)} end,
+            timeout: @connect_timeout,
+            on_timeout: :kill_task,
+            ordered: true
           )
-          |> Enum.map(fn {:ok, result} -> result end)
+          |> Enum.zip(work)
+          |> Enum.map(fn
+            {{:ok, result}, _} ->
+              result
+
+            {{:exit, :timeout}, {entry, server}} ->
+              abandon_connect(server)
+              {entry, server, {:error, :connect_timeout}}
+
+            {{:exit, reason}, {entry, server}} ->
+              {entry, server, {:error, reason}}
+          end)
 
         send(pid, {:beamdash_saved_many, results})
       end)
@@ -720,11 +802,22 @@ defmodule BeamdashWeb.Connection do
     |> put_progress(:connecting, progress_step("Connecting #{length(entries)} connections…", nil))
   end
 
+  # A crash in one entry's connect is that entry's error, not a lost batch.
+  defp connect_entry(entry, server) do
+    connect_batch_entry(entry, server)
+  catch
+    kind, reason ->
+      abandon_connect(server)
+      {:error, {kind, reason}}
+  end
+
   defp connect_batch_entry(%{"kind" => "node"} = entry, server) do
     cookie = if(entry["cookie"] in [nil, ""], do: nil, else: entry["cookie"])
     Target.connect(entry["node"], cookie, server)
   catch
-    :exit, reason -> {:error, {:connect_failed, reason}}
+    :exit, reason ->
+      abandon_connect(server)
+      {:error, {:connect_failed, reason}}
   end
 
   defp connect_batch_entry(entry, server), do: Target.connect_saved_kubectl(entry, server)
@@ -850,6 +943,26 @@ defmodule BeamdashWeb.Connection do
   end
 
   def kube_target(_source, _clusters), do: nil
+
+  # A page that was on a connection goes to the root once every connection is gone (none is
+  # reconnecting). The tick finds a lost node even when its disconnect message did not arrive.
+  # A page that never had a connection, such as Settings, stays.
+  defp leave_if_all_lost(%{assigns: %{conn: %{status: :connected}}} = socket) do
+    socket = resolve(socket)
+
+    if socket.assigns.conn.status != :connected and socket.assigns.conn.reconnecting == nil,
+      do: to_root(socket),
+      else: socket
+  end
+
+  # A page that was not connected (opened during a reconnect, say) leaves once no reconnect is
+  # running. The root and Settings stay, as they do on mount.
+  defp leave_if_all_lost(socket) do
+    if Target.reconnecting(socket.assigns.conn.server) == nil and
+         socket.view not in [BeamdashWeb.HomeLive, BeamdashWeb.SettingsLive],
+       do: to_root(socket),
+       else: socket
+  end
 
   defp refresh(%{assigns: %{conn: %{status: :connected} = conn}} = socket) do
     case Target.node_info(conn.server) do
@@ -1113,6 +1226,131 @@ defmodule BeamdashWeb.Connection do
     end
   end
 
+  defp connect_pods(%{multiple: true, kube_pod: pod, kube_pods_checked: [pod | _] = checked}),
+    do: checked
+
+  defp connect_pods(conn), do: [conn.kube_pod]
+
+  # Each pod's own result sets or clears `error`, so after a batch the message
+  # would only describe the last pod to finish. This names every failed pod.
+  defp batch_error(results) do
+    failures =
+      for {ctx, {:error, reason}} <- results,
+          reason != :cancelled,
+          not selectable?(reason),
+          do: {ctx, reason}
+
+    case failures do
+      [] ->
+        nil
+
+      [{_ctx, reason}] when length(results) == 1 ->
+        failure_message(reason)
+
+      _ ->
+        "Could not connect #{length(failures)} of #{length(results)} pods. " <>
+          Enum.map_join(failures, " ", fn {ctx, reason} ->
+            "#{ctx.pod}: #{failure_message(reason)}"
+          end)
+    end
+  end
+
+  # A pod whose node is already connected is not a failure: its node is selected.
+  defp selectable?({:already_connected, node}),
+    do: Connections.find_node(Atom.to_string(node)) != nil
+
+  defp selectable?(_reason), do: false
+
+  defp failure_message({:already_connected, node}), do: "#{node} is already connected."
+  defp failure_message(reason), do: Format.error(reason)
+
+  # When no pod connected, a batch that found an existing node selects it, as one pod does.
+  defp select_existing(socket, results) do
+    Enum.find_value(results, socket, fn
+      {_ctx, {:error, {:already_connected, node}}} ->
+        case Connections.find_node(Atom.to_string(node)) do
+          %{node: existing} -> to_node(socket, existing)
+          nil -> nil
+        end
+
+      _ ->
+        nil
+    end)
+  end
+
+  # `navigate` is false in a batch: LiveView allows one redirect per socket, so
+  # the batch redirects once, after every pod has finished.
+  defp finish_kube_connect(socket, ctx, result, navigate \\ true) do
+    if match?({:error, _}, result), do: Connections.discard(ctx.server)
+
+    case result do
+      {:error, :cancelled} ->
+        update(socket, connecting: nil)
+
+      {:ok, info} ->
+        save_kube_connection(ctx, info)
+        Connections.broadcast()
+
+        socket
+        |> update(
+          error: nil,
+          connecting: nil,
+          kube_namespace: ctx.namespace,
+          kube_pod: ctx.pod,
+          kube_container: ctx.container,
+          kube_binary: ctx.binary,
+          saved: LastConnection.list()
+        )
+        |> then(&if(navigate, do: to_system(&1, info.node), else: &1))
+
+      {:error, {:saved_pod_unavailable, reason}} ->
+        saved_pod_unavailable(socket, ctx, reason)
+
+      {:error, {:already_connected, node}} ->
+        socket =
+          case Connections.find_node(Atom.to_string(node)) do
+            %{node: existing} ->
+              socket
+              |> then(&if(navigate, do: to_node(&1, existing), else: &1))
+              |> update(notice: "#{existing} is already connected, so it is selected.")
+
+            nil ->
+              update(socket, error: "#{node} is already connected.")
+          end
+
+        update(socket, connecting: nil)
+
+      {:error, reason} ->
+        update(socket,
+          error: Format.error(reason),
+          connecting: nil,
+          kube_namespace: ctx.namespace,
+          kube_pod: ctx.pod,
+          kube_container: ctx.container,
+          kube_binary: ctx.binary
+        )
+    end
+  end
+
+  # One pod of a connect. A crash here is that pod's error, so the batch still
+  # reports every pod.
+  defp connect_pod(ctx) do
+    {ctx, connect_kubectl(ctx)}
+  catch
+    kind, reason ->
+      abandon_connect(ctx.server)
+      {ctx, {:error, {kind, reason}}}
+  end
+
+  # A connect the batch gave up on (its call timed out or exited, or the batch timed out) can
+  # still finish on its server, and would stay connected behind the error. Disconnecting the
+  # server cancels that connect: when it finishes, its tunnel is closed, so no kubectl is left.
+  defp abandon_connect(server) do
+    Target.disconnect(server)
+  catch
+    :exit, _reason -> :ok
+  end
+
   defp connect_kubectl(ctx) do
     container = if ctx.container in [nil, ""], do: nil, else: ctx.container
 
@@ -1129,7 +1367,9 @@ defmodule BeamdashWeb.Connection do
       end)
     end
   catch
-    :exit, reason -> {:error, {:connect_failed, reason}}
+    :exit, reason ->
+      abandon_connect(ctx.server)
+      {:error, {:connect_failed, reason}}
   end
 
   defp connect_saved(entry, server) do
@@ -1137,7 +1377,9 @@ defmodule BeamdashWeb.Connection do
       Target.connect_saved_kubectl(entry, server)
     end)
   catch
-    :exit, reason -> {:error, {:connect_failed, reason}}
+    :exit, reason ->
+      abandon_connect(server)
+      {:error, {:connect_failed, reason}}
   end
 
   defp connect_as(identity, label, server, connect) do
@@ -1215,6 +1457,7 @@ defmodule BeamdashWeb.Connection do
       connecting: nil,
       kube_namespace: ctx.namespace,
       kube_pods: nil,
+      kube_pods_checked: [],
       kube_pods_listing: true,
       kube_pod: "",
       kube_containers: nil,

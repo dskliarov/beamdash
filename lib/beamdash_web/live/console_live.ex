@@ -3,7 +3,7 @@ defmodule BeamdashWeb.ConsoleLive do
   alias Beamdash.{Console, Format, Target}
 
   @impl true
-  def mount(_, _, socket) do
+  def mount(params, _, socket) do
     %{status: status, node: node} = Target.status(socket.assigns.conn.server)
     if connected?(socket), do: Target.subscribe(socket.assigns.conn.server)
 
@@ -11,7 +11,7 @@ defmodule BeamdashWeb.ConsoleLive do
      assign(socket,
        status: status,
        node: node,
-       view: :shell,
+       view: initial_view(params),
        language: socket.assigns[:syntax] || :erlang,
        session: nil,
        pending: nil,
@@ -25,9 +25,16 @@ defmodule BeamdashWeb.ConsoleLive do
      )}
   end
 
+  # /console?view=bench opens that tab (the old /bench link goes there); the Shell is the default
+  defp initial_view(%{"view" => view}) when view in ["bench", "notebook"],
+    do: String.to_existing_atom(view)
+
+  defp initial_view(_params), do: :shell
+
   @impl true
-  def handle_event("console_view", %{"view" => view}, socket) when view in ["shell", "notebook"],
-    do: {:noreply, assign(socket, view: String.to_existing_atom(view))}
+  def handle_event("console_view", %{"view" => view}, socket)
+      when view in ["shell", "bench", "notebook"],
+      do: {:noreply, assign(socket, view: String.to_existing_atom(view))}
 
   def handle_event(
         "complete",
@@ -273,7 +280,7 @@ defmodule BeamdashWeb.ConsoleLive do
       <h1>Remote console</h1>
       <nav class="seg" aria-label="Console mode">
         <button
-          :for={{view, label} <- [shell: "Shell", notebook: "Notebooks"]}
+          :for={{view, label} <- [shell: "Shell", bench: "Bench", notebook: "Notebooks"]}
           type="button"
           class={["seg-btn", @view == view && "active"]}
           phx-click="console_view"
@@ -396,6 +403,16 @@ defmodule BeamdashWeb.ConsoleLive do
         </div>
         <p :if={@error} class="error" role="alert">{@error}</p>
       </section>
+      <div hidden={@view != :bench}>
+        <%= if connected?(@socket) do %>
+          {live_render(@socket, BeamdashWeb.BenchLive,
+            id: "console-bench",
+            session: %{"server" => @conn.server}
+          )}
+        <% else %>
+          <p class="muted">Loading bench…</p>
+        <% end %>
+      </div>
       <div hidden={@view != :notebook}>
         <%= if connected?(@socket) do %>
           {live_render(@socket, BeamdashWeb.NotebookLive,

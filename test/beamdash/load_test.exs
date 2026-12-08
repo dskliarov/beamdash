@@ -128,7 +128,7 @@ defmodule Beamdash.LoadTest do
 
     assert html =~ ~s(data-s="2")
     assert html =~ "3.9 KB/s"
-    assert html =~ ~s(href="/load")
+    refute html =~ ~s(id="main-nav")
     assert html =~ "<span>5.0 MB</span>"
     assert LoadLive.nice_bytes(3_100_000) == 5 * 1_048_576
     assert LoadLive.nice_bytes(1500) == 2048

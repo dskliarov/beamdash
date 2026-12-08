@@ -54,6 +54,17 @@ defmodule Beamdash.ConnectionBarTest do
     assigns |> BeamdashWeb.Layouts.header() |> rendered_to_string()
   end
 
+  test "the menus show only with a connection" do
+    base = Fixture.with_conn(%Phoenix.LiveView.Socket{}).assigns.conn
+
+    disconnected = %{assigns: %{conn: %{base | status: :disconnected, node: nil}}}
+    refute bar(disconnected) =~ ~s(id="main-nav")
+    assert bar(disconnected) =~ ~s(id="connect-form")
+
+    connected = %{assigns: %{conn: %{base | status: :connected, node: node()}}}
+    assert bar(connected) =~ ~s(id="main-nav")
+  end
+
   test "a Kubernetes connection shows its cluster, namespace and pod above the node" do
     html =
       bar(%{
@@ -185,8 +196,23 @@ defmodule Beamdash.ConnectionBarTest do
       private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
     }
 
-    {:cont, mounted} = Connection.on_mount(:default, %{}, %{}, Fixture.with_conn(mounted))
+    # no connection on this mount, so the page redirects to the root; the filter is still read
+    {:halt, mounted} = Connection.on_mount(:default, %{}, %{}, Fixture.with_conn(mounted))
+    assert {:redirect, %{to: "/"}} = mounted.redirected
     assert mounted.assigns.conn.only_selected == true
+  end
+
+  test "Settings and the root stay on a connected mount with no connection" do
+    for view <- [BeamdashWeb.SettingsLive, BeamdashWeb.HomeLive] do
+      mounted =
+        Fixture.with_conn(%Phoenix.LiveView.Socket{
+          transport_pid: self(),
+          view: view,
+          private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
+        })
+
+      assert {:cont, _} = Connection.on_mount(:default, %{}, %{}, mounted)
+    end
   end
 
   test "the connected nodes are links to select one, with this session's node marked" do
@@ -487,6 +513,42 @@ defmodule Beamdash.ConnectionBarTest do
     # the node typed last is offered again
     assert html =~ ~s(value="#{node}")
     refute html =~ "Disconnect"
+  end
+
+  test "a tick that finds every connection gone leaves the page for the root", %{node: node} do
+    {:halt, s} =
+      Connection.handle_event(
+        "connect",
+        %{"node" => Atom.to_string(node), "cookie" => Fixture.cookie()},
+        socket()
+      )
+
+    s = %{s | view: BeamdashWeb.SystemLive, redirected: nil}
+
+    # the node goes away, and the page's disconnect message is never handled
+    :ok = Target.disconnect()
+    assert {:halt, s} = Connection.handle_info(:beamdash_conn_tick, s)
+    assert s.redirected == {:live, :redirect, %{kind: :push, to: "/"}}
+  end
+
+  test "a page that never had a connection stays put when the tick runs" do
+    s = %{socket() | view: BeamdashWeb.SettingsLive, redirected: nil}
+    assert {:halt, s} = Connection.handle_info(:beamdash_conn_tick, s)
+    assert s.redirected == nil
+  end
+
+  test "a page opened with no connection goes to the root on the tick once it is not reconnecting" do
+    s = %{socket() | view: BeamdashWeb.SystemLive, redirected: nil}
+
+    s =
+      Phoenix.Component.assign(
+        s,
+        :conn,
+        Map.merge(s.assigns.conn, %{status: :disconnected, node: nil})
+      )
+
+    assert {:halt, s} = Connection.handle_info(:beamdash_conn_tick, s)
+    assert {:live, :redirect, %{kind: :push, to: "/"}} = s.redirected
   end
 
   test "connecting from the bar selects the node and returns to the System tab", %{node: node} do
@@ -1242,7 +1304,7 @@ defmodule Beamdash.ConnectionBarTest do
         private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
       })
 
-    {:cont, s} = Connection.on_mount(:default, %{}, %{}, socket)
+    {:halt, s} = Connection.on_mount(:default, %{}, %{}, socket)
     assert s.assigns.conn.method == :kubectl
     assert_receive :beamdash_restore_saved_kube
     {:halt, s} = Connection.handle_info(:beamdash_restore_saved_kube, s)
@@ -1261,7 +1323,7 @@ defmodule Beamdash.ConnectionBarTest do
     {:halt, _} =
       Connection.handle_info({:beamdash_kube_namespaces, cluster, {:ok, ["default", "prod"]}}, s)
 
-    {:cont, s} = Connection.on_mount(:default, %{}, %{}, socket)
+    {:halt, s} = Connection.on_mount(:default, %{}, %{}, socket)
     assert_receive :beamdash_restore_saved_kube
     {:halt, s} = Connection.handle_info(:beamdash_restore_saved_kube, s)
     refute_receive {:beamdash_kube_listed, _, _, _, _}, 300
@@ -1382,7 +1444,68 @@ defmodule Beamdash.ConnectionBarTest do
     assert s.assigns.conn.kube_pods == ["app-1"]
     assert s.assigns.conn.kube_restore_ref == nil
 
-    assert_receive {:beamdash_kube_connected, _ctx, _result}, 10_000
+    assert_receive {:beamdash_kube_batch, [{_ctx, _result}]}, 10_000
+  end
+
+  test "connect_kubectl with several checked pods connects each one with the first pod's binary" do
+    s =
+      Phoenix.Component.assign(mounted_bar(),
+        conn:
+          Map.merge(mounted_bar().assigns.conn, %{
+            method: :kubectl,
+            multiple: true,
+            kube_cluster: "/tmp/prod.yaml",
+            kube_namespace: "shop",
+            kube_pods: ["app-1", "app-2"],
+            kube_pods_checked: ["app-1", "app-2"],
+            kube_pod: "app-1",
+            kube_containers: [],
+            kube_container: "",
+            kube_binaries: ["/app/bin/a"],
+            kube_binary: "/app/bin/a"
+          })
+      )
+
+    {:halt, s} =
+      Connection.handle_event(
+        "connect_kubectl",
+        %{"namespace" => "shop", "container" => "", "binary" => "/app/bin/a"},
+        s
+      )
+
+    assert s.assigns.conn.connecting
+    assert_receive {:beamdash_kube_batch, results}, 10_000
+    assert Enum.map(results, fn {ctx, _} -> ctx.pod end) == ["app-1", "app-2"]
+    assert Enum.all?(results, fn {ctx, _} -> ctx.binary == "/app/bin/a" end)
+  end
+
+  test "select_kube_pods lists the binaries from the first checked pod and ignores unknown pods" do
+    s =
+      Phoenix.Component.assign(mounted_bar(),
+        conn:
+          Map.merge(mounted_bar().assigns.conn, %{
+            method: :kubectl,
+            multiple: true,
+            kube_cluster: "/tmp/prod.yaml",
+            kube_namespace: "shop",
+            kube_pods: ["app-1", "app-2"],
+            kube_pods_checked: [],
+            kube_pod: "",
+            kube_containers: nil,
+            kube_binaries: nil
+          })
+      )
+
+    {:halt, s} =
+      Connection.handle_event(
+        "select_kube_pods",
+        %{"namespace" => "shop", "pods" => ["app-2", "ghost", "app-1"]},
+        s
+      )
+
+    assert s.assigns.conn.kube_pods_checked == ["app-2", "app-1"]
+    assert s.assigns.conn.kube_pod == "app-2"
+    assert s.assigns.conn.kube_pods_listing or s.assigns.conn.kube_restore_ref != nil
   end
 
   test "List pods fills the pod dropdown in the bar" do

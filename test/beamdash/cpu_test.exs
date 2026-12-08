@@ -30,6 +30,8 @@ defmodule Beamdash.CPUTest do
 
       try do
         assert 1 == :trace.process(other, observer, true, [:send])
+        # a sample left running by an earlier test holds the sampler, so wait for it to finish
+        await_sampler_free(100)
         assert {:ok, values} = Beamdash.CPU.sample(node())
         assert Map.get(values, burner, 0) > 0
         assert other |> elem(1) |> then(&(&1 in :trace.session_info(:all)))
@@ -58,6 +60,17 @@ defmodule Beamdash.CPUTest do
       for _ <- 1..70_000, do: send(sampler, event)
       assert {:error, :overloaded} = Task.await(task, 3_000)
       assert :trace.session_info(:all) == before
+    end
+  end
+
+  defp await_sampler_free(0), do: flunk("CPU sampler is still running")
+
+  defp await_sampler_free(attempts) do
+    if Process.whereis(:beamdash_cpu_sampler) do
+      Process.sleep(50)
+      await_sampler_free(attempts - 1)
+    else
+      :ok
     end
   end
 

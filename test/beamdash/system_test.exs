@@ -62,7 +62,7 @@ defmodule Beamdash.SystemTest do
 
     assert html =~ ~r/[\d,]+ \/ [\d,]+ \(\d+ % used\)/
     assert html =~ "Distribution buffer busy limit"
-    assert html =~ ~s(href="/system")
+    refute html =~ ~s(id="main-nav")
   end
 
   test "values are written as Observer writes them" do

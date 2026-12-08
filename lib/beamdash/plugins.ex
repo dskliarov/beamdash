@@ -253,6 +253,7 @@ defmodule Beamdash.Plugins do
           main: Beamdash.Plugin.main_page(entry.plugin),
           mcp_tools: Map.get(entry.plugin, :mcp_tools, []),
           collectors: Map.get(entry.plugin, :collectors, []),
+          bench_drivers: Map.get(entry.plugin, :bench_drivers, []),
           supports: for({supported, _req} <- entry.supports, do: supported)
         }
       end
@@ -415,7 +416,14 @@ defmodule Beamdash.Plugins do
     case state.rebuilding[app] do
       {^caller, mref} ->
         Process.demonitor(mref, [:flush])
-        state = %{state | upgrade_tmp: Map.delete(state.upgrade_tmp, app)}
+
+        # an installed build's folder moves into place; any other result leaves its folder behind
+        state =
+          case result do
+            {:ok, _built} -> %{state | upgrade_tmp: Map.delete(state.upgrade_tmp, app)}
+            _ -> drop_upgrade_tmp(state, app)
+          end
+
         upgrade_commit(release(state, app), app, result)
 
       _ ->
@@ -706,9 +714,15 @@ defmodule Beamdash.Plugins do
     ebin = Path.join(tmp, "ebin")
 
     with {:ok, project} <- read_project(src, entry.app) do
-      :ok = Build.set_aside(entry.modules)
+      # guarded: a build that raises is an error like any other, so the installed code
+      # is restored below rather than left set aside
+      built =
+        guarded(fn ->
+          :ok = Build.set_aside(entry.modules)
+          build(src, ebin, entry.modules)
+        end)
 
-      case build(src, ebin, entry.modules) do
+      case built do
         {:ok, built} ->
           {:ok,
            Map.merge(built, %{

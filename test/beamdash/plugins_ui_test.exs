@@ -432,8 +432,8 @@ defmodule Beamdash.PluginsUiTest do
         html = ctx |> plugin_live(app, slug) |> render()
         assert html =~ "No such plugin page"
         assert html =~ ~s(href="/settings")
-        # beamdash's header
-        assert html =~ ~s(id="main-nav")
+        # beamdash's header, with no menus while disconnected
+        refute html =~ ~s(id="main-nav")
       end
 
       install!(ctx.server, path_spec(ctx.src))
@@ -480,7 +480,7 @@ defmodule Beamdash.PluginsUiTest do
       assert html =~ ~s(data-phx-session=)
       assert html =~ ~s(<link rel="stylesheet" href="/plugins/hello_plugin/plugin.css">)
       # the plugin's page is marked in the menu the connection hook fills
-      conn = %{status: :disconnected, node: nil, info: nil, node_input: "", error: nil}
+      conn = %{status: :connected, node: node(), info: nil, node_input: "", error: nil}
       conn = Map.put(conn, :plugins, Plugins.active(ctx.server))
       html = socket |> Phoenix.Component.assign(:conn, conn) |> render()
       assert html =~ ~r/<summary[^>]*class="[^"]*active/
@@ -548,7 +548,7 @@ defmodule Beamdash.PluginsUiTest do
         |> get("/plugins/hello_plugin/hello")
         |> html_response(200)
 
-      assert html =~ ~s(id="main-nav")
+      refute html =~ ~s(id="main-nav")
       assert html =~ "Loading Hello…"
       refute html =~ "boom in the plugin"
     end

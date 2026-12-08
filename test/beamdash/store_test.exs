@@ -297,4 +297,71 @@ defmodule Beamdash.StoreTest do
     assert Store.policy().logs == %{max_age_days: 1, max_rows: 300_000}
     assert Store.policy().snapshots == %{max_age_days: 7, max_rows: 500_000}
   end
+
+  test "a database from before the bench kind gets its table when it is opened" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "beamdash_v3_#{System.unique_integer([:positive])}_#{System.os_time(:nanosecond)}"
+      )
+
+    on_exit(fn -> File.rm_rf(dir) end)
+    path = Path.join(dir, "events.sqlite3")
+    name = :"store_v3_#{System.unique_integer([:positive])}"
+
+    pid =
+      start_supervised!({Store, name: name, path: path, purge_interval: :infinity}, id: :first)
+
+    stop_supervised!(:first)
+    assert is_pid(pid)
+
+    # what a version 3 database looks like: no bench table, user_version 3
+    {:ok, db} = Exqlite.Sqlite3.open(path)
+    :ok = Exqlite.Sqlite3.execute(db, "DROP TABLE bench")
+    :ok = Exqlite.Sqlite3.execute(db, "PRAGMA user_version = 3")
+    :ok = Exqlite.Sqlite3.close(db)
+
+    start_supervised!({Store, name: name, path: path, purge_interval: :infinity}, id: :second)
+
+    assert [] = Store.query(:bench, [], name)
+    assert :ok = Store.record(:bench, [%{at: @now, node: "a@b", data: %{}}], name)
+    assert [%{node: "a@b"}] = Store.query(:bench, [], name)
+  end
+
+  test "a database from before saved scenarios gets their table, keeping its rows" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "beamdash_v4_#{System.unique_integer([:positive])}_#{System.os_time(:nanosecond)}"
+      )
+
+    on_exit(fn -> File.rm_rf(dir) end)
+    path = Path.join(dir, "events.sqlite3")
+    name = :"store_v4_#{System.unique_integer([:positive])}"
+
+    start_supervised!({Store, name: name, path: path, purge_interval: :infinity}, id: :first)
+    :ok = Store.record(:bench, [%{at: @now, node: "a@b", data: %{}}], name)
+    stop_supervised!(:first)
+
+    # what a version 4 database looks like: no scenarios table, user_version 4
+    {:ok, db} = Exqlite.Sqlite3.open(path)
+    :ok = Exqlite.Sqlite3.execute(db, "DROP TABLE bench_scenarios")
+    :ok = Exqlite.Sqlite3.execute(db, "PRAGMA user_version = 4")
+    :ok = Exqlite.Sqlite3.close(db)
+
+    start_supervised!({Store, name: name, path: path, purge_interval: :infinity}, id: :second)
+
+    # the old rows stay, and the new kind works
+    assert [%{node: "a@b"}] = Store.query(:bench, [], name)
+    assert [] = Store.query(:bench_scenarios, [], name)
+
+    assert :ok =
+             Store.record(:bench_scenarios, [%{at: @now, node: "a@b", data: %{name: "s"}}], name)
+
+    assert [%{data: %{"name" => "s"}}] = Store.query(:bench_scenarios, [], name)
+  end
+
+  test "deleting from an unknown kind raises in the caller, not in the store" do
+    assert_raise ArgumentError, ~r/unknown store kind :bogus/, fn -> Store.delete(:bogus, 1) end
+  end
 end

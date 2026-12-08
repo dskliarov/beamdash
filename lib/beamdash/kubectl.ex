@@ -36,7 +36,6 @@ defmodule Beamdash.Kubectl do
   knows how to open and close one tunnel.
   """
 
-  @epmd_target_key {:beamdash_epmd, :target}
   @epmd_port 4369
   @release_bin_dir "/app/bin"
 
@@ -53,7 +52,7 @@ defmodule Beamdash.Kubectl do
 
   defmodule Tunnel do
     @moduledoc false
-    defstruct [:epmd_port, :dist_port]
+    defstruct [:epmd_port, :dist_port, :epmd_key, :dist_local]
   end
 
   @doc """
@@ -534,7 +533,7 @@ defmodule Beamdash.Kubectl do
     with {:ok, base} <- cluster_args(kubeconfig, exec),
          {:ok, {node, cookie}} <-
            known_or_discover(opts, base, namespace, pod, container, binary, discovery_exec),
-         [short_name, _host] <- String.split(Atom.to_string(node), "@", parts: 2),
+         [short_name, host] <- String.split(Atom.to_string(node), "@", parts: 2),
          {:ok, epmd_local} <- free_local_port(),
          :ok <-
            step(
@@ -554,13 +553,19 @@ defmodule Beamdash.Kubectl do
            ) do
         {:ok, {dist_local, dist_forward}} ->
           install_epmd_module()
-          persistent_term_put(short_name, dist_local)
+          key = epmd_key(short_name, host)
+          :persistent_term.put(key, dist_local)
 
           {:ok,
            %{
              node: node,
              cookie: cookie,
-             tunnel: %Tunnel{epmd_port: epmd_forward, dist_port: dist_forward}
+             tunnel: %Tunnel{
+               epmd_port: epmd_forward,
+               dist_port: dist_forward,
+               epmd_key: key,
+               dist_local: dist_local
+             }
            }}
 
         {:error, _} = error ->
@@ -602,10 +607,11 @@ defmodule Beamdash.Kubectl do
   @spec close(%Tunnel{} | nil) :: :ok
   def close(nil), do: :ok
 
-  def close(%Tunnel{epmd_port: epmd_port, dist_port: dist_port}) do
+  def close(%Tunnel{epmd_port: epmd_port, dist_port: dist_port, epmd_key: key, dist_local: local}) do
     close_port_forward(epmd_port)
     close_port_forward(dist_port)
-    :persistent_term.erase(@epmd_target_key)
+    # a newer tunnel to the same node may have taken the key: erase only our own entry
+    if key && :persistent_term.get(key, nil) == local, do: :persistent_term.erase(key)
     :ok
   catch
     _, _ -> :ok
@@ -778,9 +784,10 @@ defmodule Beamdash.Kubectl do
     end
   end
 
-  defp persistent_term_put(short_name, local_dist_port) do
-    :persistent_term.put(@epmd_target_key, {String.to_charlist(short_name), local_dist_port})
-  end
+  # One key per node, so pods connected at the same time do not overwrite
+  # each other's EPMD target (see beamdash_epmd.erl).
+  defp epmd_key(short_name, host),
+    do: {:beamdash_epmd, :target, String.to_charlist(short_name), String.to_charlist(host)}
 
   ## Helpers
 

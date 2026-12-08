@@ -252,6 +252,26 @@ defmodule Beamdash.Plugins.Fetch do
     end
   end
 
+  # A plain requirement skips pre-releases. A pre-release is matched only when the requirement
+  # names a pre-release of the same major.minor.patch: ">= 2.0.0-rc.1" lists 2.0.0-rc.N, while
+  # "~> 1.0" does not list 1.1.0-rc.1.
+  defp release_matches?(version, req) do
+    Version.match?(version, req, allow_pre: false) or
+      (named_pre?(version, req) and Version.match?(version, req, allow_pre: true))
+  end
+
+  defp named_pre?(version, req) do
+    case String.split(to_string(version), "-", parts: 2) do
+      [core, _pre] ->
+        req
+        |> then(&Regex.scan(~r/(\d+\.\d+\.\d+)-/, &1))
+        |> Enum.any?(fn [_, named] -> named == core end)
+
+      _ ->
+        false
+    end
+  end
+
   defp list_version(package, req, cwd) do
     with {:ok, out} <- hex(["hex.info", package], cwd) do
       case parse_releases(out) do
@@ -259,7 +279,7 @@ defmodule Beamdash.Plugins.Fetch do
           {:error, "could not read the releases of #{package} from mix hex.info"}
 
         listed ->
-          matching = Enum.filter(listed, &Version.match?(&1, req, allow_pre: false))
+          matching = Enum.filter(listed, &release_matches?(&1, req))
 
           case Enum.sort(matching, Version) do
             [] ->

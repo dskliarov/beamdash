@@ -36,6 +36,13 @@ defmodule Beamdash.Plugin do
   also shown on the Apps tab, as a tab of each application the plugin
   supports.
 
+  Bench drivers (the `:bench_drivers` option) are `{name, driver_module}`
+  pairs. A driver module implements `Beamdash.Bench.Driver`; it is given a
+  step whose `:args` are the JSON object typed on the Bench page, and returns
+  `:ok` or `{:error, reason}` for each call. The Bench page lists the drivers
+  of the active plugins, so a plugin's load runs against the node it is
+  attached to, the same way its pages do.
+
   The applications the plugin supports, with their versions, are not
   options here. List them in `mix.exs` as `runtime: false` deps. beamdash
   reads the deps as data and never runs `mix.exs`:
@@ -118,8 +125,8 @@ defmodule Beamdash.Plugin do
   alias Beamdash.{Apps, Connections, Plugins, Store, Target}
   alias Beamdash.Plugins.Compat
 
-  @options [:name, :pages, :main, :mcp_tools, :collectors]
-  @options_text ":name, :pages, :main, :mcp_tools and :collectors"
+  @options [:name, :pages, :main, :mcp_tools, :collectors, :bench_drivers]
+  @options_text ":name, :pages, :main, :mcp_tools, :collectors and :bench_drivers"
   @min_collector_ms 1_000
   @max_event_bytes 65_536
   @max_query_rows 10_000
@@ -505,7 +512,8 @@ defmodule Beamdash.Plugin do
       pages: pages,
       main: main!(Keyword.get(opts, :main), pages, fail),
       mcp_tools: mcp_tools!(Keyword.get(opts, :mcp_tools, []), env, fail),
-      collectors: collectors!(Keyword.get(opts, :collectors, []), env, fail)
+      collectors: collectors!(Keyword.get(opts, :collectors, []), env, fail),
+      bench_drivers: bench_drivers!(Keyword.get(opts, :bench_drivers, []), env, fail)
     }
   end
 
@@ -639,6 +647,57 @@ defmodule Beamdash.Plugin do
     fail.(
       ":mcp_tools must be a list of {name, description, input_schema, {module, fun}} tuples, " <>
         "got: #{Macro.to_string(other)}"
+    )
+  end
+
+  # The options are AST here, so names and modules are evaluated and expanded
+  # the same way the MCP tools' are.
+  defp bench_drivers!(drivers, env, fail) do
+    unless is_list(drivers) do
+      fail.(
+        ":bench_drivers must be a list of {name, driver_module}, got: #{Macro.to_string(drivers)}"
+      )
+    end
+
+    drivers = Enum.map(drivers, &bench_driver!(&1, env, fail))
+
+    names = Enum.map(drivers, &elem(&1, 0))
+
+    if length(Enum.uniq(names)) != length(names),
+      do: fail.("duplicate bench driver name in :bench_drivers")
+
+    drivers
+  end
+
+  defp bench_driver!({name_ast, module_ast} = driver, env, fail) do
+    {name, _} = Code.eval_quoted(name_ast, [], env)
+    module = Macro.expand(module_ast, env)
+
+    unless is_binary(name) and is_atom(module) and module not in [nil, true, false] do
+      fail.(
+        ":bench_drivers must be a list of {name, driver_module}, got: #{Macro.to_string(driver)}"
+      )
+    end
+
+    unless name != "" and String.length(name) <= 60 and String.trim(name) == name do
+      fail.(
+        "a bench driver name is 1 to 60 characters, without leading or trailing spaces, got: #{inspect(name)}"
+      )
+    end
+
+    unless nested_under?(module, env.module) do
+      fail.(
+        "the driver of bench driver #{inspect(name)} must be a module that is " <>
+          "#{inspect(env.module)} or nested under it, got: #{Macro.to_string(driver)}"
+      )
+    end
+
+    {name, module}
+  end
+
+  defp bench_driver!(other, _env, fail) do
+    fail.(
+      ":bench_drivers must be a list of {name, driver_module}, got: #{Macro.to_string(other)}"
     )
   end
 

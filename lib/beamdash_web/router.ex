@@ -23,6 +23,7 @@ defmodule BeamdashWeb.Router do
     pipe_through :browser
 
     get "/connections/select", ConnectionController, :select
+    get "/bench", BenchController, :index
 
     live_session :default,
       on_mount: [BeamdashWeb.Syntax, BeamdashWeb.Connection, BeamdashWeb.Ask] do

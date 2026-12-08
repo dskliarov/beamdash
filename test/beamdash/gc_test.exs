@@ -82,12 +82,12 @@ defmodule Beamdash.GCTest do
     assert {:tracer, []} = :erpc.call(node, :erlang, :trace_info, [pid, :tracer])
   end
 
-  test "GC route renders disconnected state with navigation next to Memory" do
+  test "GC route renders disconnected state with no menus" do
     conn = Plug.Test.conn(:get, "/gc") |> BeamdashWeb.Endpoint.call([])
     assert conn.status == 200
     assert conn.resp_body =~ "garbage collection"
     assert conn.resp_body =~ ~s(id="connect-form")
-    assert conn.resp_body =~ ~s(href="/gc")
+    refute conn.resp_body =~ ~s(id="main-nav")
   end
 
   test "collection limit stops tracing and releases flags", %{node: node, pid: pid} do
