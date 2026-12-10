@@ -948,22 +948,36 @@ defmodule Beamdash.Target do
 
   def parse_node(node) when is_atom(node), do: {:ok, node}
 
-  # Long names when the target's host part is a dotted name or IP, short
-  # names otherwise (a kubectl-discovered node's host is usually the pod
-  # name, never dotted). Distribution stays up across connects to avoid
-  # restarting it on every one, but a VM runs either short or long names,
-  # never both, and Erlang itself refuses a target of the other kind
-  # ("System running to use fully qualified hostnames").
+  # A VM runs either short or long node names, and Erlang's stock carrier
+  # refuses a target of the other kind ("System running to use fully
+  # qualified hostnames"). How we deal with that depends on how beamdash
+  # was started.
   #
-  # When nothing is connected, switching is harmless, so we restart
-  # distribution in the mode the target needs. When something is still
-  # connected (another connection in the sidebar, say a gateway pod with a
-  # short name while the new target is a pace-keeper pod with a long one),
-  # restarting would silently drop all of those connections: the other
-  # pages would lose their node, and the new node would end up connected
-  # at the VM level with no page tracking it. So in that case we refuse
-  # and tell the user which connections are in the way.
+  # Started with `make run`, the VM uses our own carrier, beamdash_dist
+  # (src/beamdash_dist.erl), which dials every target with the mode its
+  # own name needs. Then we simply run long-named and never switch, and a
+  # short-named gateway pod and a long-named pace-keeper pod can be open
+  # at the same time.
+  #
+  # Started without it (plain `mix phx.server`), we pick long names for a
+  # dotted host or IP and short names otherwise (a kubectl-discovered
+  # node's host is usually the pod name, never dotted). Distribution stays
+  # up across connects, and when a target needs the other mode and nothing
+  # is connected, we restart it in that mode. When something is still
+  # connected (another connection in the sidebar), restarting would
+  # silently drop all of those connections: the other pages would lose
+  # their node, and the new node would end up connected at the VM level
+  # with no page tracking it. So in that case we refuse and tell the user
+  # which connections are in the way.
   defp ensure_distributed(target) do
+    if mixed_name_modes?() do
+      if Node.alive?(), do: :ok, else: start_distributed(:longnames)
+    else
+      ensure_distributed_in_mode(target)
+    end
+  end
+
+  defp ensure_distributed_in_mode(target) do
     [_, host] = target |> Atom.to_string() |> String.split("@", parts: 2)
     mode = if String.contains?(host, "."), do: :longnames, else: :shortnames
 
@@ -971,6 +985,18 @@ defmodule Beamdash.Target do
       not Node.alive?() -> start_distributed(mode)
       current_name_domain() == mode -> :ok
       true -> switch_name_domain(target, mode)
+    end
+  end
+
+  @doc """
+  Tells whether this VM was started with beamdash's own distribution
+  carrier (`-proto_dist beamdash`, which `make run` passes), so that it
+  can be connected to short- and long-named nodes at the same time.
+  """
+  def mixed_name_modes? do
+    case :init.get_argument(:proto_dist) do
+      {:ok, [[~c"beamdash" | _] | _]} -> true
+      _ -> false
     end
   end
 

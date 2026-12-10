@@ -238,8 +238,7 @@ Requires Elixir 1.15+ and Erlang/OTP 25+ (`brew install elixir`).
 
 ```bash
 cd ~/projects/erl/beamdash
-mix setup            # fetch deps and compile
-mix phx.server       # open http://localhost:4000
+make run             # fetch deps, compile and start; open http://localhost:4000
 ```
 
 In another terminal, start something to inspect:
@@ -251,14 +250,26 @@ erl -sname foo -setcookie abc
 Then connect to `foo` (or `foo@yourhost`) with cookie `abc`, from the bar at the
 top of any tab.
 
-beamdash starts Erlang distribution itself on first connect, picking short or
-long names to match the target, and restarts it automatically if a later
-target needs the other mode (e.g. switching from a dotted direct target to
-a kubectl pod's short, undotted name, or back) — no user action needed. You
-can also start it as a named node: `iex --sname beamdash -S mix phx.server`,
-but then beamdash can't switch modes for you, since Erlang won't let a
-statically-started node's distribution be stopped and restarted; a target
-needing the other mode fails with a clear error instead.
+beamdash starts Erlang distribution itself on first connect. Started with
+`make run`, it can be connected to short-named nodes (`foo@host`, a kubectl
+pod's `app@pod-name`) and long-named ones (`foo@host.example.com`,
+`foo@10.0.0.5`) at the same time: `make run` passes `-proto_dist beamdash`,
+which makes the VM use beamdash's own distribution carrier
+(`src/beamdash_dist.erl`). It dials each node with the name mode that node
+needs instead of the VM's single mode, which Erlang's stock carrier insists
+on. If you set `ELIXIR_ERL_OPTIONS` yourself, `make run` keeps it and appends
+the flag.
+
+Started with plain `mix phx.server`, a VM can use only one kind of name at a
+time. beamdash picks the mode the target needs and, when nothing is connected,
+restarts distribution if a later target needs the other one. While another
+node is still connected it refuses instead, with an error naming the
+connection in the way, because restarting would drop it. You can also start it
+as a named node: `iex --sname beamdash -S mix phx.server`, but then beamdash
+can't switch modes at all, since Erlang won't let a statically-started node's
+distribution be stopped and restarted. Don't combine `--sname`/`--name` with
+`-proto_dist beamdash`: they start distribution at boot, before Mix has put the
+carrier on the code path.
 
 To connect to a node running in a Kubernetes pod instead, switch the
 connection bar to **kubectl**, pick the **Cluster** (one entry per

@@ -218,8 +218,10 @@ defmodule Beamdash.Format do
 
     "#{target} uses #{needs}, but beamdash is still connected to " <>
       "#{Enum.map_join(connected, ", ", &to_string/1)}, which use #{others}. " <>
-      "One Erlang VM can only use one kind of node name at a time, and switching " <>
-      "would drop those connections. Disconnect them first, then connect again."
+      "beamdash was started without its own distribution carrier, so it can only " <>
+      "use one kind of node name at a time, and switching would drop those " <>
+      "connections. Disconnect them first, or restart beamdash with `make run` " <>
+      "to keep both kinds connected at once."
   end
 
   def error({:agent_load_failed, reason}),

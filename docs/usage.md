@@ -28,9 +28,10 @@ Screenshots were captured on 20 October 2026 using OTP 29, Erlang syntax and a 1
 Install the project dependencies and start the web application from the repository root. beamdash requires Elixir 1.15+ and OTP 25+; profiling a target requires OTP 27+.
 
 ```sh
-mix setup
-mix phx.server
+make run
 ```
+
+`make run` runs `mix setup` and then `mix phx.server` with `-proto_dist beamdash`, which lets beamdash stay connected to short-named nodes (such as a gateway pod) and long-named ones (such as a pace-keeper pod) at the same time. Plain `mix phx.server` works too, but then beamdash can hold only one kind of node name at a time.
 
 Open [localhost:4000](http://localhost:4000). In a second terminal, start a named node to inspect:
 
