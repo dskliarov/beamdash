@@ -1819,8 +1819,12 @@ button.danger { background: var(--error); border-color: var(--error); color: #ff
 .bench-legend .line-main { border-color: var(--accent); }
 .bench-legend .line-err { border-color: var(--error); }
 .bench-legend .line-dash { border-top-style: dashed; border-color: var(--muted); }
-.icon-btn { font: inherit; line-height: 1; padding: 3px 7px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--error); cursor: pointer; }
-.icon-btn:hover, .icon-btn:focus-visible { border-color: var(--error); }
+/* The Bench page's own look for its icon buttons. It is scoped to the page:
+   unscoped, it came later in this file than .conn-disconnect and .conn-close,
+   so its padding and corners won over theirs and squeezed the connection
+   cards' round red close button into an empty grey square. */
+.bench-page .icon-btn { font: inherit; line-height: 1; padding: 3px 7px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--error); cursor: pointer; }
+.bench-page .icon-btn:hover, .bench-page .icon-btn:focus-visible { border-color: var(--error); }
 .bench-step { background: var(--bench-step-bg); }
 .bench-step-open { background: var(--traced-bg); border-color: var(--accent); }
 button.bench-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--muted); cursor: pointer; }
