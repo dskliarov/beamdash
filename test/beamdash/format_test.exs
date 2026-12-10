@@ -91,6 +91,20 @@ defmodule Beamdash.FormatTest do
     end
   end
 
+  test "a name domain conflict names the connections in the way" do
+    message =
+      Format.error(
+        {:name_domain_conflict, :"pace_keeper@pace-keeper-0.svc.cluster.local", :longnames,
+         [:"gateway@experiment-7676ff5477-jnh47"]}
+      )
+
+    assert message =~
+             "pace_keeper@pace-keeper-0.svc.cluster.local uses a fully qualified host name"
+
+    assert message =~ "still connected to gateway@experiment-7676ff5477-jnh47"
+    assert message =~ "Disconnect them first"
+  end
+
   test "numbers and bytes" do
     assert Format.number(1_234_567) == "1,234,567"
     assert Format.number(999) == "999"

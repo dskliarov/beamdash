@@ -684,6 +684,12 @@ defmodule Beamdash.Target do
                params: params
              }}
 
+          {:error, {:name_domain_conflict, _, _, _}} = error ->
+            # reading the pod again would not help: the clash is with what
+            # beamdash is connected to, not with the saved details
+            Kubectl.close(tunnel)
+            error
+
           {:error, _} when known != nil ->
             # the saved cookie or node name was refused: read them from the pod again
             close_tunnel(tunnel)
@@ -943,13 +949,20 @@ defmodule Beamdash.Target do
   def parse_node(node) when is_atom(node), do: {:ok, node}
 
   # Long names when the target's host part is a dotted name or IP, short
-  # names otherwise (a kubectl-discovered node's host is the pod name,
-  # never dotted). Distribution stays up across connects to avoid
-  # restarting it on every one, but a *mode* mismatch (e.g. switching from
-  # a dotted direct target to a short-named pod, or back) makes Erlang
-  # itself refuse the connection ("System running to use fully qualified
-  # hostnames"), so that case restarts distribution with the right mode —
-  # transparently, no user involvement needed.
+  # names otherwise (a kubectl-discovered node's host is usually the pod
+  # name, never dotted). Distribution stays up across connects to avoid
+  # restarting it on every one, but a VM runs either short or long names,
+  # never both, and Erlang itself refuses a target of the other kind
+  # ("System running to use fully qualified hostnames").
+  #
+  # When nothing is connected, switching is harmless, so we restart
+  # distribution in the mode the target needs. When something is still
+  # connected (another connection in the sidebar, say a gateway pod with a
+  # short name while the new target is a pace-keeper pod with a long one),
+  # restarting would silently drop all of those connections: the other
+  # pages would lose their node, and the new node would end up connected
+  # at the VM level with no page tracking it. So in that case we refuse
+  # and tell the user which connections are in the way.
   defp ensure_distributed(target) do
     [_, host] = target |> Atom.to_string() |> String.split("@", parts: 2)
     mode = if String.contains?(host, "."), do: :longnames, else: :shortnames
@@ -957,7 +970,14 @@ defmodule Beamdash.Target do
     cond do
       not Node.alive?() -> start_distributed(mode)
       current_name_domain() == mode -> :ok
-      true -> restart_distributed(mode)
+      true -> switch_name_domain(target, mode)
+    end
+  end
+
+  defp switch_name_domain(target, mode) do
+    case Node.list(:connected) do
+      [] -> restart_distributed(mode)
+      connected -> {:error, {:name_domain_conflict, target, mode, connected}}
     end
   end
 
