@@ -92,7 +92,7 @@ defmodule BeamdashWeb.BenchLive do
   def handle_event("save_scenario", params, socket) do
     name = params |> Map.get("name", "") |> to_string() |> String.trim()
     now = System.os_time(:millisecond)
-    name = if name == "", do: "Scenario #{format_at(now)}", else: name
+    name = if name == "", do: "Scenario #{format_at(now, socket.assigns.timezone)}", else: name
 
     cond do
       String.length(name) > @max_name ->
@@ -581,6 +581,9 @@ defmodule BeamdashWeb.BenchLive do
 
   # The list is a stream, so the page keeps no copy of it. Only the ids are kept, to check
   # that an id a client sends is one the page listed.
+  # Called by BeamdashWeb.Syntax when the time zone changes: the rows show dates.
+  def timezone_changed(socket), do: load_scenarios(socket)
+
   defp load_scenarios(socket) do
     list = if connected?(socket), do: recent_scenarios(), else: []
 
@@ -899,7 +902,7 @@ defmodule BeamdashWeb.BenchLive do
           <tbody id="bench-scenario-rows" phx-update="stream">
             <tr :for={{dom_id, scenario} <- @streams.scenarios} id={dom_id}>
               <td>{scenario.data["name"]}</td>
-              <td>{format_at(scenario.at)}</td>
+              <td>{format_at(scenario.at, @timezone)}</td>
               <td>{map_size(scenario.data["steps"] || %{})}</td>
               <td class="bench-scenario-actions">
                 <button
@@ -1741,9 +1744,9 @@ defmodule BeamdashWeb.BenchLive do
                 <button
                   type="button"
                   class="link-btn"
-                  aria-label={"Details of the run at #{format_at(run.at)}"}
+                  aria-label={"Details of the run at #{format_at(run.at, @timezone)}"}
                 >
-                  {format_at(run.at)}
+                  {format_at(run.at, @timezone)}
                 </button>
               </td>
               <td>{run.node}</td>
@@ -1769,7 +1772,7 @@ defmodule BeamdashWeb.BenchLive do
                   phx-click="delete_run"
                   phx-value-id={run.id}
                   data-confirm="Delete this run from the history?"
-                  aria-label={"Delete the run at #{format_at(run.at)}"}
+                  aria-label={"Delete the run at #{format_at(run.at, @timezone)}"}
                   title="Delete this run"
                 >
                   ✕
@@ -1790,7 +1793,7 @@ defmodule BeamdashWeb.BenchLive do
       >
         <div class="bench-modal-body">
           <div class="bench-detail-head">
-            <h2 id="bench-run-title">Run at {format_at(@run_detail.at)}</h2>
+            <h2 id="bench-run-title">Run at {format_at(@run_detail.at, @timezone)}</h2>
             <button
               type="button"
               phx-click="close_run"
@@ -1969,9 +1972,9 @@ defmodule BeamdashWeb.BenchLive do
   defp ms(nil), do: "–"
   defp ms(us), do: Float.round(us / 1000, 2)
 
-  defp format_at(at) do
+  defp format_at(at, zone) do
     at
-    |> DateTime.from_unix!(:millisecond)
-    |> Calendar.strftime("%Y-%m-%d %H:%M:%S")
+    |> Beamdash.Clock.from_unix(:millisecond, zone)
+    |> Beamdash.Clock.stamp(zone)
   end
 end

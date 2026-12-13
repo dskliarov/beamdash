@@ -964,7 +964,7 @@ defmodule Beamdash.LogsLiveTest do
     ]
 
     {html, socket} = socket |> info({:beamdash_logs, {:entries, entries}}) |> render()
-    href = &~s(href="/?pid=#{URI.encode_www_form(&1)}")
+    href = &~s(href="/processes?pid=#{URI.encode_www_form(&1)}")
     shown = local |> String.replace("<", "&lt;") |> String.replace(">", "&gt;")
     assert html =~ ~r/#{Regex.escape(href.(local))}[^>]*>#{shown}</
     assert html =~ ~r/#{Regex.escape(href.(printed))}[^>]*>&lt;0.86.0&gt;</

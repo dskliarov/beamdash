@@ -62,6 +62,7 @@ defmodule BeamdashWeb.SystemLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected} class="help">
@@ -72,7 +73,7 @@ defmodule BeamdashWeb.SystemLive do
       <%= if @status == :connected and @info do %>
         <div class="sys-head">
           <span class="muted small">
-            Updated {Calendar.strftime(@at, "%H:%M:%S")} UTC, every 10 s
+            Updated {Beamdash.Clock.clock(@at, @timezone)} {Beamdash.Clock.label(@timezone)}, every 10 s
           </span>
           <button class="secondary small-btn" phx-click="refresh">Refresh</button>
         </div>

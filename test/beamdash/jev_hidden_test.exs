@@ -200,6 +200,7 @@ defmodule Beamdash.JevHiddenTest do
           evidence: nil
         }
       }
+      |> Map.put(:timezone, "Etc/UTC")
       |> BeamdashWeb.ProcessDetails.panel()
       |> Phoenix.LiveViewTest.rendered_to_string()
 

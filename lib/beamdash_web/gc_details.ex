@@ -37,6 +37,8 @@ defmodule BeamdashWeb.GCDetails do
     required: true,
     doc: "%{enabled, configured, busy, readiness, advice, error, evidence}"
 
+  attr :timezone, :string, required: true, doc: "the zone advice times are shown in"
+
   def panel(assigns) do
     d = assigns.details
 
@@ -83,7 +85,7 @@ defmodule BeamdashWeb.GCDetails do
         </div>
         <div class="panel-actions">
           <.link
-            navigate={"/?pid=" <> Format.pid(@details.pid, :erlang)}
+            navigate={"/processes?pid=" <> Format.pid(@details.pid, :erlang)}
             class="btn-link small-btn"
             title="Open in the Processes tab: stack, mailbox, links, sys:trace"
           >
@@ -295,6 +297,7 @@ defmodule BeamdashWeb.GCDetails do
         busy={@jev.busy}
         readiness={@jev.readiness}
         advice={@jev.advice}
+        timezone={@timezone}
         error={@jev.error}
         evidence={@jev.evidence}
       />

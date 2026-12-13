@@ -3,14 +3,13 @@ defmodule Beamdash.Settings do
   UI settings shared by every page. beamdash is a single-user local tool,
   so one global value is enough. Changes are broadcast on the
   `"settings"` PubSub topic as `{:beamdash_syntax, syntax}`,
-  `{:beamdash_jev, enabled}`, `{:beamdash_backend, backend}` or
-  `{:beamdash_kubeconfig_dir, dir}`.
+  `{:beamdash_jev, enabled}`, `{:beamdash_backend, backend}`,
+  `{:beamdash_timezone, zone}` or `{:beamdash_kubeconfig_dir, dir}`.
 
   The syntax and Jev switch last for this VM's lifetime. The decision
-  backend (Jev or Kev), the kubeconfig directory, auto-reconnect, snapshot
-  collection, local
-  source folders and plugins' own settings are also saved, as JSON
-  in `<user config dir>/beamdash/settings.json`
+  backend (Jev or Kev), the kubeconfig directory, the time zone,
+  auto-reconnect, snapshot collection, local source folders and plugins' own
+  settings are also saved, as JSON in `<user config dir>/beamdash/settings.json`
   (next to `Beamdash.LastConnection`'s file), so it is still chosen after a
   restart; `config :beamdash, :settings_file` points elsewhere, `false`
   turns saving off.
@@ -32,6 +31,7 @@ defmodule Beamdash.Settings do
   @trace_call_limit_range 1..1_000_000
   @kube_key {__MODULE__, :kubeconfig_dir}
   @notebooks_key {__MODULE__, :notebooks_dir}
+  @timezone_key {__MODULE__, :timezone}
   @kube_selection_key {__MODULE__, :kube_selection}
   @connection_method_key {__MODULE__, :connection_method}
   @reconnect_key {__MODULE__, :auto_reconnect}
@@ -72,6 +72,90 @@ defmodule Beamdash.Settings do
   end
 
   def reset_notebooks_dir, do: put_notebooks_dir(default_notebooks_dir())
+
+  @doc """
+  The time zone every timestamp is shown in (IANA name, e.g. `Europe/Berlin`):
+  the saved one, else the computer's. Stored times stay UTC.
+  """
+  def timezone do
+    case :persistent_term.get(@timezone_key, :unset) do
+      :unset ->
+        zone =
+          case read()["timezone"] do
+            zone when is_binary(zone) and zone != "" -> if valid_zone?(zone), do: zone
+            _ -> nil
+          end
+
+        zone = zone || system_timezone()
+        :persistent_term.put(@timezone_key, zone)
+        zone
+
+      zone ->
+        zone
+    end
+  end
+
+  @doc """
+  Saves the time zone, or follows the computer's again when it is the
+  computer's zone. `{:error, :unknown_zone}` for a name the database does not have.
+  """
+  def put_timezone(zone) when is_binary(zone) do
+    zone = String.trim(zone)
+
+    if valid_zone?(zone) do
+      :persistent_term.put(@timezone_key, zone)
+      save("timezone", if(zone == system_timezone(), do: nil, else: zone))
+      Phoenix.PubSub.broadcast(Beamdash.PubSub, "settings", {:beamdash_timezone, zone})
+      :ok
+    else
+      {:error, :unknown_zone}
+    end
+  end
+
+  def reset_timezone, do: put_timezone(system_timezone())
+
+  @doc """
+  The computer's time zone: the `TZ` variable, else the `/etc/localtime` link
+  (macOS and Linux), else `/etc/timezone`, else `Etc/UTC`.
+  """
+  def system_timezone do
+    Application.get_env(:beamdash, :system_timezone) ||
+      [zone_from_env(), zone_from_localtime(), zone_from_etc()]
+      |> Enum.find(&(is_binary(&1) and valid_zone?(&1)))
+      |> Kernel.||("Etc/UTC")
+  end
+
+  defp zone_from_env do
+    case System.get_env("TZ") do
+      # `:/usr/share/zoneinfo/Europe/Paris` or `:Europe/Paris`
+      ":" <> path -> zone_from_path(path) || path
+      zone -> zone
+    end
+  end
+
+  defp zone_from_localtime do
+    case File.read_link("/etc/localtime") do
+      {:ok, target} -> zone_from_path(target)
+      _ -> nil
+    end
+  end
+
+  defp zone_from_etc do
+    case File.read("/etc/timezone") do
+      {:ok, zone} -> String.trim(zone)
+      _ -> nil
+    end
+  end
+
+  # `/var/db/timezone/zoneinfo/Europe/Berlin` -> `Europe/Berlin`
+  defp zone_from_path(path) do
+    case String.split(path, "zoneinfo/", parts: 2) do
+      [_, zone] -> zone
+      _ -> nil
+    end
+  end
+
+  defp valid_zone?(zone), do: match?({:ok, _}, DateTime.now(zone))
 
   @doc "The last selected connection method."
   def connection_method do
@@ -563,6 +647,7 @@ defmodule Beamdash.Settings do
     :persistent_term.erase(@kev_port_key)
     :persistent_term.erase(@kube_key)
     :persistent_term.erase(@notebooks_key)
+    :persistent_term.erase(@timezone_key)
     :persistent_term.erase(@kube_selection_key)
     :persistent_term.erase(@connection_method_key)
     :persistent_term.erase(@reconnect_key)

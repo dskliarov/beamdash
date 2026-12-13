@@ -481,6 +481,7 @@ defmodule BeamdashWeb.ModulesLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
       <h1>Modules</h1>
       <p :if={@status != :connected} class="help">Connect to a node to edit modules.</p>

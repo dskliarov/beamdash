@@ -8,13 +8,20 @@ defmodule BeamdashWeb.KubernetesLive do
   """
   use Phoenix.LiveView
 
-  alias Beamdash.{Format, Kubectl, Target}
+  alias Beamdash.{Clock, Format, Kubectl, Target}
 
   @refresh_ms 5_000
 
   @impl true
   def mount(_params, _session, socket) do
-    socket = assign(socket, picked: nil, sources: %{}, read: nil, in_flight: MapSet.new())
+    socket =
+      assign(socket,
+        picked: nil,
+        sources: %{},
+        read: nil,
+        in_flight: MapSet.new(),
+        now: DateTime.utc_now()
+      )
 
     if connected?(socket), do: send(self(), :kube_tick)
     {:ok, socket}
@@ -23,7 +30,8 @@ defmodule BeamdashWeb.KubernetesLive do
   @impl true
   def handle_info(:kube_tick, socket) do
     Process.send_after(self(), :kube_tick, @refresh_ms)
-    {:noreply, refresh(socket)}
+    # `now` changes on every tick so the uptimes re-render even when the pod is unchanged.
+    {:noreply, socket |> assign(now: DateTime.utc_now()) |> refresh()}
   end
 
   def handle_info({:beamdash_target, _}, socket), do: {:noreply, refresh(socket)}
@@ -103,6 +111,7 @@ defmodule BeamdashWeb.KubernetesLive do
         conn={@conn}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@connected == []} class="help" role="status">
@@ -158,7 +167,7 @@ defmodule BeamdashWeb.KubernetesLive do
               </tr>
               <tr>
                 <th>Started</th>
-                <td>{@info.started || "—"}</td>
+                <td>{local(@info.started, @timezone)}</td>
               </tr>
             </table>
           </section>
@@ -187,6 +196,7 @@ defmodule BeamdashWeb.KubernetesLive do
                   <th>Ready</th>
                   <th>Restarts</th>
                   <th>State</th>
+                  <th>Uptime</th>
                   <th>Requests / limits</th>
                 </tr>
               </thead>
@@ -197,7 +207,8 @@ defmodule BeamdashWeb.KubernetesLive do
                   <td class="mono" title={c.image_id}>{digest(c.image_id)}</td>
                   <td>{if c.ready, do: "yes", else: "no"}</td>
                   <td>{c.restarts}</td>
-                  <td>{state_label(c.state)}</td>
+                  <td>{state_label(c.state, @timezone)}</td>
+                  <td>{uptime(c.state, @now)}</td>
                   <td class="small">{resources(c.requests)} / {resources(c.limits)}</td>
                 </tr>
               </tbody>
@@ -279,7 +290,7 @@ defmodule BeamdashWeb.KubernetesLive do
                   <td class="mono">{e.reason}</td>
                   <td>{e.message}</td>
                   <td>{e.count}</td>
-                  <td class="small">{e.last_seen || "—"}</td>
+                  <td class="small">{local(e.last_seen, @timezone)}</td>
                 </tr>
               </tbody>
             </table>
@@ -302,10 +313,45 @@ defmodule BeamdashWeb.KubernetesLive do
         do: {c.name, kind, p}
   end
 
-  defp state_label({:running, at}), do: "running since #{at}"
-  defp state_label({:waiting, reason}), do: "waiting · #{reason}"
-  defp state_label({:terminated, reason, code}), do: "terminated · #{reason} (exit #{code})"
-  defp state_label(_), do: "unknown"
+  defp state_label({:running, at}, zone), do: "running since #{local(at, zone)}"
+  defp state_label({:waiting, reason}, _zone), do: "waiting · #{reason}"
+
+  defp state_label({:terminated, reason, code}, _zone),
+    do: "terminated · #{reason} (exit #{code})"
+
+  defp state_label(_state, _zone), do: "unknown"
+
+  # Kubernetes reports times as RFC 3339 UTC strings. Shown in the Settings zone.
+  defp local(iso, zone) when is_binary(iso) do
+    case DateTime.from_iso8601(iso) do
+      {:ok, at, _offset} -> "#{Clock.stamp(at, zone)} #{Clock.label(zone)}"
+      _ -> iso
+    end
+  end
+
+  defp local(_missing, _zone), do: "—"
+
+  # Only a running container has an uptime: the time since it started.
+  defp uptime({:running, at}, now) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, started, _offset} -> duration(max(DateTime.diff(now, started), 0))
+      _ -> "—"
+    end
+  end
+
+  defp uptime(_state, _now), do: "—"
+
+  defp duration(seconds) do
+    {days, rest} = {div(seconds, 86_400), rem(seconds, 86_400)}
+    {hours, rest} = {div(rest, 3600), rem(rest, 3600)}
+    {minutes, secs} = {div(rest, 60), rem(rest, 60)}
+
+    cond do
+      days > 0 -> "#{days}d #{hours}h #{minutes}m"
+      hours > 0 -> "#{hours}h #{minutes}m"
+      true -> "#{minutes}m #{secs}s"
+    end
+  end
 
   defp digest(nil), do: "—"
 

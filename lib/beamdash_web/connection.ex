@@ -125,7 +125,7 @@ defmodule BeamdashWeb.Connection do
     # A connection that is coming back (a reconnect is running) is waited for, as the tick does.
     if connected?(socket) and status != :connected and
          socket.assigns.conn.reconnecting == nil and
-         socket.view not in [BeamdashWeb.HomeLive, BeamdashWeb.SettingsLive],
+         socket.view not in [BeamdashWeb.SystemLive, BeamdashWeb.SettingsLive],
        do: {:halt, redirect(socket, to: "/")},
        else: {:cont, socket}
   end
@@ -750,9 +750,8 @@ defmodule BeamdashWeb.Connection do
     identity = batch_identity(first)
 
     cond do
-      Enum.any?(entries, &(batch_identity(&1) != identity)) ->
-        {:error,
-         "The checked connections run different applications. Connect each one on its own."}
+      other = Enum.find(entries, &(batch_identity(&1) != identity)) ->
+        {:error, mismatch_message(first, other)}
 
       length(entries) > 1 and identity == {:kubectl, ""} ->
         {:error, "A saved connection of unknown application is connected on its own."}
@@ -762,6 +761,21 @@ defmodule BeamdashWeb.Connection do
           :ok -> :ok
           {:error, reason} -> {:error, Format.error(reason)}
         end
+    end
+  end
+
+  # Names both entries that do not match, so the user can uncheck one of them. An
+  # entry with no recorded application is "an unknown application".
+  defp mismatch_message(first, other) do
+    "The checked connections run different applications: #{batch_label(first)} runs " <>
+      "#{app_name(first)}, and #{batch_label(other)} runs #{app_name(other)}. " <>
+      "Uncheck one of them, or connect each one on its own."
+  end
+
+  defp app_name(entry) do
+    case batch_identity(entry) do
+      {_kind, ""} -> "an unknown application"
+      {_kind, app} -> app
     end
   end
 
@@ -959,7 +973,7 @@ defmodule BeamdashWeb.Connection do
   # running. The root and Settings stay, as they do on mount.
   defp leave_if_all_lost(socket) do
     if Target.reconnecting(socket.assigns.conn.server) == nil and
-         socket.view not in [BeamdashWeb.HomeLive, BeamdashWeb.SettingsLive],
+         socket.view not in [BeamdashWeb.SystemLive, BeamdashWeb.SettingsLive],
        do: to_root(socket),
        else: socket
   end
@@ -1559,7 +1573,7 @@ defmodule BeamdashWeb.Connection do
     redirect(socket, to: "/connections/select?" <> URI.encode_query(params))
   end
 
-  defp to_root(%{view: BeamdashWeb.HomeLive} = socket), do: socket
+  defp to_root(%{view: BeamdashWeb.SystemLive} = socket), do: socket
   defp to_root(socket), do: push_navigate(socket, to: "/")
 
   defp update(socket, changes),

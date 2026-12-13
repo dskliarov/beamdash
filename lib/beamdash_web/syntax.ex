@@ -1,8 +1,8 @@
 defmodule BeamdashWeb.Syntax do
   @moduledoc """
   `on_mount` hook shared by every page: assigns `@syntax` (`:erlang` or
-  `:elixir`), handles the nav's `set_syntax` button and follows changes
-  made in other tabs.
+  `:elixir`) and `@timezone` (the zone times are shown in), handles the nav's
+  `set_syntax` button and follows changes made in other tabs.
 
   A page whose content is not re-rendered by an assign change (LiveView
   streams) can define `syntax_changed/1` to rebuild it.
@@ -20,6 +20,7 @@ defmodule BeamdashWeb.Syntax do
       |> assign(:syntax, Settings.syntax())
       |> assign(:jev_enabled, Settings.jev_enabled?())
       |> assign(:jev_backend, Beamdash.Jev.backend())
+      |> assign(:timezone, Settings.timezone())
       |> attach_hook(:syntax_event, :handle_event, &handle_event/3)
       |> attach_hook(:syntax_info, :handle_info, &handle_info/2)
 
@@ -45,6 +46,19 @@ defmodule BeamdashWeb.Syntax do
     socket =
       if function_exported?(socket.view, :jev_changed, 1),
         do: socket.view.jev_changed(socket),
+        else: socket
+
+    {:halt, socket}
+  end
+
+  # A page whose rows are LiveView streams (not re-rendered by an assign
+  # change) can define `timezone_changed/1` to rebuild them.
+  defp handle_info({:beamdash_timezone, zone}, socket) do
+    socket = assign(socket, :timezone, zone)
+
+    socket =
+      if function_exported?(socket.view, :timezone_changed, 1),
+        do: socket.view.timezone_changed(socket),
         else: socket
 
     {:halt, socket}

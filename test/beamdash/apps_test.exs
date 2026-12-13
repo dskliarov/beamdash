@@ -165,7 +165,7 @@ defmodule Beamdash.AppsTest do
                ~r/<g class="app-box selected"[^>]*phx-value-pid="#{kernel_sup.pid |> Beamdash.Format.pid(:erlang) |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string() |> Regex.escape()}"/
 
       assert html =~
-               ~s(href="/?pid=#{URI.encode_www_form(Beamdash.Format.pid(kernel_sup.pid, :erlang))}")
+               ~s(href="/processes?pid=#{URI.encode_www_form(Beamdash.Format.pid(kernel_sup.pid, :erlang))}")
 
       assert html =~ "Process info"
       refute html =~ ~s(id="main-nav")

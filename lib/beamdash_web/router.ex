@@ -27,7 +27,8 @@ defmodule BeamdashWeb.Router do
 
     live_session :default,
       on_mount: [BeamdashWeb.Syntax, BeamdashWeb.Connection, BeamdashWeb.Ask] do
-      live "/", HomeLive
+      live "/", SystemLive
+      live "/processes", HomeLive
       live "/system", SystemLive
       live "/nodes", NodesLive
       live "/load", LoadLive

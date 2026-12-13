@@ -45,7 +45,9 @@ defmodule Beamdash.MixProject do
       {:scholar, "~> 0.5"},
       # the event store: snapshots, anomalies, logs and AI analyses, with retention
       {:exqlite, "~> 0.43"},
-      {:postgrex, "~> 0.21"}
+      {:postgrex, "~> 0.21"},
+      # the time zone database for the Settings timezone (DateTime.shift_zone/2)
+      {:tzdata, "~> 1.2"}
     ]
   end
 

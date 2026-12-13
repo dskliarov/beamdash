@@ -137,6 +137,8 @@ defmodule BeamdashWeb.LogsTable do
     default: nil,
     doc: "node colours, when lines from several nodes show: each row names its origin"
 
+  attr :timezone, :string, required: true, doc: "the zone the times are shown in"
+
   def table(assigns) do
     ~H"""
     <div
@@ -148,7 +150,7 @@ defmodule BeamdashWeb.LogsTable do
       phx-hook="ColumnResize"
     >
       <div class="log-cols logs-cols log-head" role="row">
-        <span role="columnheader">Time (UTC)<span
+        <span role="columnheader">Time ({Beamdash.Clock.label(@timezone)})<span
           class="logs-col-grip"
           data-col="0"
           aria-hidden="true"
@@ -178,8 +180,8 @@ defmodule BeamdashWeb.LogsTable do
             phx-value-entry={row.entry.id}
             title={row_title(row)}
           >
-            <span class="mono" role="cell" title={first_at(row)}>
-              {time(row.entry.at)}
+            <span class="mono" role="cell" title={first_at(row, @timezone)}>
+              {time(row.entry.at, @timezone)}
             </span>
             <span role="cell"><.level level={row.entry.level} /></span>
             <span class="mono" role="cell"><.pid pid={row.entry.pid} node={@node} /></span>
@@ -249,6 +251,7 @@ defmodule BeamdashWeb.LogsTable do
           </div>
           <.details
             :if={row.count == 1 and open?(row)}
+            timezone={@timezone}
             entry={row.entry}
             node={@node}
             term_view={@term_view}
@@ -267,7 +270,7 @@ defmodule BeamdashWeb.LogsTable do
                 phx-value-row={row.id}
               >
                 <span class="mono" role="cell">
-                  {time(e.at)}
+                  {time(e.at, @timezone)}
                 </span>
                 <span role="cell"><.level level={e.level} /></span>
                 <span class="mono" role="cell"><.pid pid={e.pid} node={@node} /></span>
@@ -276,7 +279,13 @@ defmodule BeamdashWeb.LogsTable do
                 <.origin :if={@origins} node={e.node} colors={@origins} />
                 <span role="cell"></span>
               </div>
-              <.details :if={e.id in row.open} entry={e} node={@node} term_view={@term_view} />
+              <.details
+                :if={e.id in row.open}
+                timezone={@timezone}
+                entry={e}
+                node={@node}
+                term_view={@term_view}
+              />
             </div>
           </div>
         </div>
@@ -316,6 +325,8 @@ defmodule BeamdashWeb.LogsTable do
   attr :term_view, :atom, default: :pretty
 
   @json_time_keys ~w(time timestamp @timestamp ts)
+
+  attr :timezone, :string, required: true
 
   defp details(assigns) do
     json_rows = json_rows(assigns.entry.message)
@@ -407,7 +418,11 @@ defmodule BeamdashWeb.LogsTable do
         <table class="props">
           <tr :if={@time?}>
             <th>time</th>
-            <td class="mono">{if @entry.at, do: DateTime.to_iso8601(@entry.at), else: "—"}</td>
+            <td class="mono">
+              {if @entry.at,
+                do: DateTime.to_iso8601(Beamdash.Clock.in_zone(@entry.at, @timezone)),
+                else: "—"}
+            </td>
           </tr>
           <tr :if={@props? and @entry.level}>
             <th>level</th>
@@ -528,7 +543,7 @@ defmodule BeamdashWeb.LogsTable do
     bare = String.replace_prefix(pid, "#PID", "")
 
     if Regex.match?(~r/^<\d+\.\d+\.\d+>$/, bare),
-      do: "/?pid=" <> URI.encode_www_form(Target.localize_pid(bare, node))
+      do: "/processes?pid=" <> URI.encode_www_form(Target.localize_pid(bare, node))
   end
 
   defp process_href(_pid, _node), do: nil
@@ -606,10 +621,10 @@ defmodule BeamdashWeb.LogsTable do
   defp row_title(%{count: n}) when n > 1, do: "Show the #{n} lines"
   defp row_title(_row), do: "Show details"
 
-  defp first_at(%{count: n, first_at: at}) when n > 1 and at != nil,
-    do: "first at #{time(at)}"
+  defp first_at(%{count: n, first_at: at}, zone) when n > 1 and at != nil,
+    do: "first at #{time(at, zone)}"
 
-  defp first_at(_row), do: nil
+  defp first_at(_row, _zone), do: nil
 
   defp first_line(message) do
     case String.split(message, "\n", parts: 2) do
@@ -624,11 +639,11 @@ defmodule BeamdashWeb.LogsTable do
 
   defp level_class(_level), do: nil
 
-  @doc "`HH:MM:SS.mmm` (UTC), or `—` without a time."
-  def time(nil), do: "—"
+  @doc "`HH:MM:SS.mmm` in `zone`, or `—` without a time."
+  def time(nil, _zone), do: "—"
 
-  def time(%DateTime{} = at) do
-    %{hour: h, minute: m, second: s, microsecond: {us, _}} = DateTime.shift_zone!(at, "Etc/UTC")
+  def time(%DateTime{} = at, zone) do
+    %{hour: h, minute: m, second: s, microsecond: {us, _}} = Beamdash.Clock.in_zone(at, zone)
     "#{pad(h, 2)}:#{pad(m, 2)}:#{pad(s, 2)}.#{pad(div(us, 1000), 3)}"
   end
 

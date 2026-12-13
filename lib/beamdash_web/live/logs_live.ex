@@ -301,7 +301,8 @@ defmodule BeamdashWeb.LogsLive do
               {:ids, "crashes of #{node.name}", MapSet.new(node.entry_ids)}
 
             _ ->
-              {:window, "crashes #{clock(incident.from)}–#{clock(incident.to)}",
+              {:window,
+               "crashes #{clock(incident.from, socket.assigns.timezone)}–#{clock(incident.to, socket.assigns.timezone)}",
                DateTime.add(incident.from, -@around_us, :microsecond),
                DateTime.add(incident.to, @around_us, :microsecond)}
           end
@@ -1022,6 +1023,9 @@ defmodule BeamdashWeb.LogsLive do
     |> reset_rows()
   end
 
+  # Called by BeamdashWeb.Syntax when the time zone changes: the rows show times.
+  def timezone_changed(socket), do: reset_rows(socket)
+
   # Rebuilds the stream from the current view's entries.
   defp reset_rows(socket) do
     a = socket.assigns
@@ -1306,6 +1310,7 @@ defmodule BeamdashWeb.LogsLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected and @total == 0 and @view == :live} class="help">
@@ -1508,16 +1513,18 @@ defmodule BeamdashWeb.LogsLive do
       <BeamdashWeb.LogsTable.table
         :if={@tab == :lines}
         rows={@streams.rows}
+        timezone={@timezone}
         filter={@filter}
         node={if @status == :connected, do: @node}
         origins={if length(@nodes) > 1, do: @colors}
         term_view={@term_view}
       />
 
-      <.crashes :if={@tab == :crashes} incidents={@cascades} />
+      <.crashes :if={@tab == :crashes} incidents={@cascades} timezone={@timezone} />
 
       <.tree
         :if={@tab == :tree}
+        timezone={@timezone}
         tree={@tree}
         open={tree_open(assigns)}
         detail={@tree_detail}
@@ -1628,6 +1635,8 @@ defmodule BeamdashWeb.LogsLive do
   attr :group_keys, :list, default: []
   attr :checked, :list, default: []
 
+  attr :timezone, :string, required: true
+
   defp tree(assigns) do
     assigns =
       assign(assigns,
@@ -1640,9 +1649,11 @@ defmodule BeamdashWeb.LogsLive do
         <span :if={@tree} class="muted small" role="status">
           {summary(@tree)}
           <span :if={@tree.window}>
-            · {clock(elem(@tree.window, 0))}–{clock(elem(@tree.window, 1))} UTC
+            · {clock(elem(@tree.window, 0), @timezone)}–{clock(elem(@tree.window, 1), @timezone)} {Beamdash.Clock.label(
+              @timezone
+            )}
           </span><span :if={@tree.new > 0}> · <span class="badge badge-new">{@tree.new} new</span>
-          since {clock(@since)}</span>
+          since {clock(@since, @timezone)}</span>
         </span>
         <span class="logs-tree-actions">
           <button type="button" class="secondary small-btn" phx-click="tree_expand_all">
@@ -1743,7 +1754,7 @@ defmodule BeamdashWeb.LogsLive do
               <td>
                 <span class="spark mono" aria-hidden="true">{Tree.spark_text(row.node.spark)}</span>
               </td>
-              <td class="small muted">{row.node.last_at && clock(row.node.last_at)}</td>
+              <td class="small muted">{row.node.last_at && clock(row.node.last_at, @timezone)}</td>
               <td>
                 <button
                   type="button"
@@ -1836,6 +1847,8 @@ defmodule BeamdashWeb.LogsLive do
 
   attr :incidents, :list, required: true
 
+  attr :timezone, :string, required: true
+
   defp crashes(assigns) do
     assigns =
       assign(assigns,
@@ -1862,8 +1875,8 @@ defmodule BeamdashWeb.LogsLive do
       <article :for={inc <- @shown} id={"incident-" <> inc.id} class="insights-card cascade">
         <div class="section-head">
           <h3 class="cascade-title">
-            {clock(inc.from)}<span :if={inc.to != inc.from}>–{clock(inc.to)}</span>
-            UTC · {count(inc.crashes, "crash", "crashes")} of {count(
+            {clock(inc.from, @timezone)}<span :if={inc.to != inc.from}>–{clock(inc.to, @timezone)}</span>
+            {Beamdash.Clock.label(@timezone)} · {count(inc.crashes, "crash", "crashes")} of {count(
               inc.processes,
               "process",
               "processes"
@@ -1932,8 +1945,8 @@ defmodule BeamdashWeb.LogsLive do
   defp count(1, one, _many), do: "1 #{one}"
   defp count(n, _one, many), do: "#{n} #{many}"
 
-  defp clock(nil), do: ""
-  defp clock(%DateTime{} = at), do: Calendar.strftime(at, "%H:%M:%S")
+  defp clock(nil, _zone), do: ""
+  defp clock(%DateTime{} = at, zone), do: Beamdash.Clock.clock(at, zone)
 
   defp level_value(nil), do: ""
   defp level_value(level), do: Atom.to_string(level)
