@@ -56,6 +56,7 @@ defmodule Beamdash.KubernetesLiveTest do
   defp render(socket) do
     socket.assigns
     |> Map.put(:syntax, :erlang)
+    |> Map.put_new(:timezone, "Etc/UTC")
     |> KubernetesLive.render()
     |> Phoenix.LiveViewTest.rendered_to_string()
   end
@@ -179,6 +180,65 @@ defmodule Beamdash.KubernetesLiveTest do
     assert html =~ "30080"
     assert html =~ "GET /healthz :8080"
     assert html =~ "3 of 3"
+  end
+
+  test "pod and container times are shown in the settings zone, with the container's uptime",
+       ctx do
+    source = {:kubectl, %{kubeconfig: nil, namespace: "prod", pod: "my-pod", container: nil}}
+
+    container = %{
+      name: "app",
+      image: "app:1",
+      image_id: "",
+      ready: true,
+      restarts: 0,
+      state: {:running, "2026-11-19T08:00:00Z"},
+      requests: %{},
+      limits: %{},
+      ports: [],
+      liveness: nil,
+      readiness: nil
+    }
+
+    info = %{
+      phase: "Running",
+      node: nil,
+      ip: nil,
+      host_ip: nil,
+      host_network: false,
+      owner: nil,
+      started: "2026-11-18T09:00:00Z",
+      conditions: [],
+      containers: [container, %{container | name: "waiting", state: {:waiting, "Pending"}}],
+      events: [
+        %{
+          type: "Normal",
+          reason: "Pulled",
+          message: "ok",
+          count: 1,
+          last_seen: "2026-11-19T08:30:00Z"
+        }
+      ]
+    }
+
+    socket =
+      mount([entry(ctx.first, ctx.node)], ctx.first)
+      |> Phoenix.Component.assign(
+        sources: %{ctx.first => source},
+        picked: ctx.first,
+        read: %{server: ctx.first, result: {:ok, info}},
+        timezone: "Europe/Paris",
+        now: ~U[2026-11-19 10:30:00Z]
+      )
+
+    html = render(socket)
+
+    assert html =~ "2026-11-18 10:00:00 Europe/Paris"
+    assert html =~ "running since 2026-11-19 09:00:00 Europe/Paris"
+    assert html =~ "2026-11-19 09:30:00 Europe/Paris"
+    assert html =~ "2h 30m"
+    assert html =~ "<th>Uptime</th>"
+    refute html =~ "2026-11-18T09:00:00Z"
   end
 
   test "a failed read shows kubectl's error", ctx do

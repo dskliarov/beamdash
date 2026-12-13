@@ -464,13 +464,13 @@ defmodule BeamdashWeb.TraceLive do
   defp rebuild_tree(socket),
     do: assign(socket, trace_tree: Tree.build(Tracer.entries()), tree_dirty: false)
 
-  defp node_label(%{kind: :module, mod: mod}, syntax), do: Format.name(mod, syntax)
+  defp node_label(%{kind: :module, mod: mod}, syntax, _zone), do: Format.name(mod, syntax)
 
-  defp node_label(%{kind: :function, fun: fun, arity: arity}, syntax),
+  defp node_label(%{kind: :function, fun: fun, arity: arity}, syntax, _zone),
     do: "#{Format.name(fun, syntax)}/#{arity}"
 
-  defp node_label(%{kind: :result, outcome: outcome}, _syntax), do: Atom.to_string(outcome)
-  defp node_label(%{kind: :call, at: at}, _syntax), do: Format.time(at)
+  defp node_label(%{kind: :result, outcome: outcome}, _syntax, _zone), do: Atom.to_string(outcome)
+  defp node_label(%{kind: :call, at: at}, _syntax, zone), do: Format.time(at, zone)
 
   defp outcome_class(%{outcome: :ok}), do: "trace-ok"
   defp outcome_class(%{outcome: :error}), do: "trace-error"
@@ -505,6 +505,10 @@ defmodule BeamdashWeb.TraceLive do
       do: stream(socket, :entries, log_rows(socket), reset: true),
       else: socket
   end
+
+  @doc false
+  # Called by BeamdashWeb.Syntax when the time zone changes: the same rebuild.
+  def timezone_changed(socket), do: syntax_changed(socket)
 
   defp parse_limit(text) do
     case Integer.parse(text) do
@@ -704,6 +708,7 @@ defmodule BeamdashWeb.TraceLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected} class="help">
@@ -1107,7 +1112,7 @@ defmodule BeamdashWeb.TraceLive do
 
             <div class="log" role="table" aria-label="Trace log" hidden={@log_tab != :lines}>
               <div class="log-cols log-head" role="row">
-                <span role="columnheader">Time (UTC)</span>
+                <span role="columnheader">Time ({Beamdash.Clock.label(@timezone)})</span>
                 <span role="columnheader">Process</span>
                 <span role="columnheader">Call</span>
                 <span role="columnheader">Result</span>
@@ -1134,7 +1139,7 @@ defmodule BeamdashWeb.TraceLive do
                     phx-value-id={e.id}
                     title={if e[:open], do: "Hide details", else: "Show details"}
                   >
-                    <span class="mono">{Format.time(e.call_us || e.return_us)}</span>
+                    <span class="mono">{Format.time(e.call_us || e.return_us, @timezone)}</span>
                     <span class="mono">
                       {if e.reg_name, do: Format.name(e.reg_name, @syntax), else: e.pid}
                     </span>
@@ -1202,7 +1207,7 @@ defmodule BeamdashWeb.TraceLive do
                         >
                           <span aria-hidden="true">{if row.open?, do: "▾", else: "▸"}</span>
                           <span class={["tree-label", "mono", outcome_class(row.node)]}>
-                            {node_label(row.node, @syntax)}
+                            {node_label(row.node, @syntax, @timezone)}
                           </span>
                         </button>
                         <button
@@ -1214,7 +1219,7 @@ defmodule BeamdashWeb.TraceLive do
                           title="Show this call in the log"
                         >
                           <span class={["tree-label", "mono", outcome_class(row.node)]}>
-                            {node_label(row.node, @syntax)}
+                            {node_label(row.node, @syntax, @timezone)}
                           </span>
                         </button>
                         <button

@@ -66,7 +66,7 @@ defmodule Beamdash.InsightsHistoryTest do
 
     assert html =~ "#PID&lt;0.1.0&gt;"
     assert html =~ "#PID&lt;0.2.0&gt;"
-    assert html =~ ~s(href="/?pid=%3C0.1.0%3E")
+    assert html =~ ~s(href="/processes?pid=%3C0.1.0%3E")
     assert html =~ "1 min 0 s"
     assert html =~ "30 s"
     assert html =~ "2 episodes in the last hour"

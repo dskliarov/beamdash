@@ -959,6 +959,7 @@ defmodule BeamdashWeb.MemoryLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected} class="help">
@@ -1094,6 +1095,7 @@ defmodule BeamdashWeb.MemoryLive do
             busy={@health.request != nil}
             readiness={MemoryAdvisor.readiness(@history)}
             advice={@health.advice}
+            timezone={@timezone}
             error={@health.error}
             evidence={@health.evidence}
           />
@@ -1174,7 +1176,7 @@ defmodule BeamdashWeb.MemoryLive do
             <table class="mem-table">
               <thead>
                 <tr>
-                  <th>Sampled (UTC)</th>
+                  <th>Sampled ({Beamdash.Clock.label(@timezone)})</th>
                   <th class="num">Memory</th>
                   <th class="num">Change</th>
                   <th class="num">Atoms</th>
@@ -1184,7 +1186,7 @@ defmodule BeamdashWeb.MemoryLive do
               </thead>
               <tbody>
                 <tr :for={row <- @stored.rows}>
-                  <td class="mono small">{clock(row.at)}</td>
+                  <td class="mono small">{clock(row.at, @timezone)}</td>
                   <td class="num">{Format.bytes(row.memory)}</td>
                   <td class={["num", growth_class(row.memory_delta)]}>
                     {growth_text(row.memory_delta)}
@@ -1670,7 +1672,7 @@ defmodule BeamdashWeb.MemoryLive do
             >
               Inspect
             </button>
-            <.link navigate={"/?pid=" <> Format.pid(e.pid, :erlang)} class="small">Details</.link>
+            <.link navigate={"/processes?pid=" <> Format.pid(e.pid, :erlang)} class="small">Details</.link>
           </td>
         </tr>
       </tbody>
@@ -1833,7 +1835,10 @@ defmodule BeamdashWeb.MemoryLive do
         <tr :for={t <- @rows} class={t.growth > 0 && "growing"}>
           <td class="mono">{table_name(t)}</td>
           <td class="small">
-            <.link navigate={"/?pid=" <> Format.pid(t.owner, :erlang)}>{owner_text(t, @syntax)}</.link>
+            <.link navigate={"/processes?pid=" <> Format.pid(t.owner, :erlang)}>{owner_text(
+              t,
+              @syntax
+            )}</.link>
           </td>
           <td class="muted small">{t.type}, {t.protection}</td>
           <td class="num">{Format.number(t.size)}</td>
@@ -2082,7 +2087,8 @@ defmodule BeamdashWeb.MemoryLive do
       "Memory by kind: " <>
         Enum.map_join(parts, ", ", fn {_, l, b, p} -> "#{l} #{Format.bytes(b)} (#{p}%)" end)
 
-  defp clock(at), do: at |> DateTime.from_unix!(:millisecond) |> Calendar.strftime("%H:%M:%S")
+  defp clock(ms, zone),
+    do: ms |> Beamdash.Clock.from_unix(:millisecond, zone) |> Beamdash.Clock.clock(zone)
 
   defp count_text(nil), do: "–"
   defp count_text(0), do: "±0"

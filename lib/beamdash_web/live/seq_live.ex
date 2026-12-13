@@ -198,6 +198,7 @@ defmodule BeamdashWeb.SeqLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected and @events == []} class="help">
@@ -254,6 +255,7 @@ defmodule BeamdashWeb.SeqLive do
           busy={@pattern.request != nil}
           readiness={seq_readiness(@events)}
           advice={@pattern.advice}
+          timezone={@timezone}
           error={@pattern.error}
           evidence={@pattern.evidence}
           basis={
@@ -365,7 +367,7 @@ defmodule BeamdashWeb.SeqLive do
       <table :if={@shown != []} class="log seq-table">
         <thead>
           <tr>
-            <th>Time (UTC)</th>
+            <th>Time ({Beamdash.Clock.label(@timezone)})</th>
             <th>Type</th>
             <th>From</th>
             <th>To</th>
@@ -379,7 +381,7 @@ defmodule BeamdashWeb.SeqLive do
               phx-click="select"
               phx-value-id={e.id}
             >
-              <td class="mono">{Format.time(e.timestamp_us)}</td>
+              <td class="mono">{Format.time(e.timestamp_us, @timezone)}</td>
               <td>{e.type}</td>
               <td class="mono">{e.from}</td>
               <td class="mono">{e.to}</td>

@@ -280,6 +280,7 @@ defmodule BeamdashWeb.AppsLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected} class="help">
@@ -424,7 +425,7 @@ defmodule BeamdashWeb.AppsLive do
                 {pid_label(@selected, @names, @syntax)}
               </span>
               <.link
-                navigate={"/?pid=" <> URI.encode_www_form(Format.pid(@selected, :erlang))}
+                navigate={"/processes?pid=" <> URI.encode_www_form(Format.pid(@selected, :erlang))}
                 class="btn-link small-btn"
                 title="Open its details on the Processes tab"
               >

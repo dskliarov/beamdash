@@ -17,6 +17,11 @@ config :beamdash, BeamdashWeb.Endpoint,
 
 config :phoenix, :json_library, Jason
 
+# Time zones for the Settings timezone. The database is bundled; it is not
+# downloaded at boot, so starting beamdash never needs the network.
+config :elixir, :time_zone_database, Tzdata.TimeZoneDatabase
+config :tzdata, :autoupdate, :disabled
+
 # Jev analysis (TypeSafe). `enabled: false` here, or JEV_ENABLED=false in the
 # environment, turns it off entirely: no requests and nothing of it in the UI.
 # The API key normally comes from TYPESAFE_API_KEY (config/runtime.exs).
@@ -33,6 +38,10 @@ if config_env() == :test do
 
   # the event store is started by its tests with a temporary file
   config :beamdash, :store_file, false
+
+  # tests get UTC whatever the computer's time zone is, so the expected
+  # strings do not depend on where they run
+  config :beamdash, :system_timezone, "Etc/UTC"
 
   # tests choose the local model themselves (Beamdash.Test.Fixture.put_jev_config/1)
   config :beamdash, Beamdash.Jev, nx: false

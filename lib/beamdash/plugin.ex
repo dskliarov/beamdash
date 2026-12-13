@@ -306,7 +306,7 @@ defmodule Beamdash.Plugin do
   """
   @spec process_path(pid()) :: String.t()
   def process_path(pid) when is_pid(pid),
-    do: "/?pid=" <> URI.encode_www_form(Beamdash.Format.pid(pid, :erlang))
+    do: "/processes?pid=" <> URI.encode_www_form(Beamdash.Format.pid(pid, :erlang))
 
   @doc """
   A link that moves beamdash's connection to `node`, a node the attached

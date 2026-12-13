@@ -213,6 +213,7 @@ defmodule BeamdashWeb.InsightsLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected} class="help">
@@ -228,7 +229,8 @@ defmodule BeamdashWeb.InsightsLive do
               {:ready, s} ->
                 "#{length(@anomaly.findings)} found · last #{s} s of #{@anomaly.tracked} busiest processes" <>
                   if(@anomaly.checked_at,
-                    do: " · checked #{Calendar.strftime(@anomaly.checked_at, "%H:%M:%S")} UTC",
+                    do:
+                      " · checked #{Beamdash.Clock.clock(@anomaly.checked_at, @timezone)} {Beamdash.Clock.label(@timezone)}",
                     else: ""
                   )
 
@@ -350,8 +352,8 @@ defmodule BeamdashWeb.InsightsLive do
                 <th>Process</th>
                 <th>Measure</th>
                 <th>Finding</th>
-                <th>Started (UTC)</th>
-                <th>Last seen (UTC)</th>
+                <th>Started ({Beamdash.Clock.label(@timezone)})</th>
+                <th>Last seen ({Beamdash.Clock.label(@timezone)})</th>
                 <th class="num">Duration</th>
                 <th class="num">Samples</th>
               </tr>
@@ -373,8 +375,8 @@ defmodule BeamdashWeb.InsightsLive do
                   <span class={["badge", "badge-#{e.kind}"]}>{kind_label(e.kind)}</span>
                   {e.text}
                 </td>
-                <td class="mono small">{utc(e.started_at)}</td>
-                <td class="mono small">{utc(e.last_at)}</td>
+                <td class="mono small">{utc(e.started_at, @timezone)}</td>
+                <td class="mono small">{utc(e.last_at, @timezone)}</td>
                 <td class="num">{duration(e.duration_ms)}</td>
                 <td class="num">{e.samples}</td>
               </tr>
@@ -507,7 +509,7 @@ defmodule BeamdashWeb.InsightsLive do
               Format.pid(assigns.pid, assigns.syntax)
           end,
         href:
-          "/?" <>
+          "/processes?" <>
             URI.encode_query(%{
               "pid" => String.replace_prefix(Format.pid(assigns.pid), "#PID", "")
             })
@@ -576,8 +578,8 @@ defmodule BeamdashWeb.InsightsLive do
     }
   end
 
-  defp utc(ms),
-    do: ms |> DateTime.from_unix!(:millisecond) |> Calendar.strftime("%Y-%m-%d %H:%M:%S")
+  defp utc(ms, zone),
+    do: ms |> Beamdash.Clock.from_unix(:millisecond, zone) |> Beamdash.Clock.stamp(zone)
 
   defp duration(ms) do
     s = div(ms, 1_000)

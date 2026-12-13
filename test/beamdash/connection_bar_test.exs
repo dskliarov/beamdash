@@ -50,7 +50,7 @@ defmodule Beamdash.ConnectionBarTest do
   end
 
   defp bar(socket) do
-    assigns = %{active: :gc, syntax: :erlang, conn: socket.assigns.conn}
+    assigns = %{active: :gc, syntax: :erlang, timezone: "Etc/UTC", conn: socket.assigns.conn}
     assigns |> BeamdashWeb.Layouts.header() |> rendered_to_string()
   end
 
@@ -203,7 +203,7 @@ defmodule Beamdash.ConnectionBarTest do
   end
 
   test "Settings and the root stay on a connected mount with no connection" do
-    for view <- [BeamdashWeb.SettingsLive, BeamdashWeb.HomeLive] do
+    for view <- [BeamdashWeb.SettingsLive, BeamdashWeb.SystemLive] do
       mounted =
         Fixture.with_conn(%Phoenix.LiveView.Socket{
           transport_pid: self(),
@@ -505,7 +505,7 @@ defmodule Beamdash.ConnectionBarTest do
     assert {:halt, s} = Connection.handle_info(:beamdash_conn_tick, s)
     assert s.assigns.conn.info.process_count > 0
 
-    s = %{s | view: BeamdashWeb.SystemLive, redirected: nil}
+    s = %{s | view: BeamdashWeb.HomeLive, redirected: nil}
     {:halt, s} = Connection.handle_event("disconnect", %{}, s)
     assert s.redirected == {:live, :redirect, %{kind: :push, to: "/"}}
     html = bar(s)
@@ -523,7 +523,7 @@ defmodule Beamdash.ConnectionBarTest do
         socket()
       )
 
-    s = %{s | view: BeamdashWeb.SystemLive, redirected: nil}
+    s = %{s | view: BeamdashWeb.HomeLive, redirected: nil}
 
     # the node goes away, and the page's disconnect message is never handled
     :ok = Target.disconnect()
@@ -538,7 +538,7 @@ defmodule Beamdash.ConnectionBarTest do
   end
 
   test "a page opened with no connection goes to the root on the tick once it is not reconnecting" do
-    s = %{socket() | view: BeamdashWeb.SystemLive, redirected: nil}
+    s = %{socket() | view: BeamdashWeb.HomeLive, redirected: nil}
 
     s =
       Phoenix.Component.assign(
@@ -595,7 +595,7 @@ defmodule Beamdash.ConnectionBarTest do
   end
 
   test "disconnect on the root stays there and switching nodes does not redirect" do
-    root = %{socket() | view: BeamdashWeb.HomeLive}
+    root = %{socket() | view: BeamdashWeb.SystemLive}
 
     assert {:cont, root} =
              Connection.handle_info({:beamdash_target, {:disconnected, :user}}, root)
@@ -1769,9 +1769,45 @@ defmodule Beamdash.ConnectionBarTest do
 
       {:halt, refused} = Connection.handle_event("connect_saved_many", %{"ids" => ids}, s)
       assert refused.assigns.conn.error =~ "different applications"
+      # The message names the entry that does not match, so it can be unchecked.
+      assert refused.assigns.conn.error =~
+               ~r/#{Regex.escape(Atom.to_string(node1))}|#{Regex.escape(Atom.to_string(node2))}/
+
       refute refused.assigns.conn.connecting
       refute_received {:beamdash_saved_many, _}
       assert Connections.list() == []
+    end
+
+    test "a checked pod with no recorded application is named as unknown in the refusal" do
+      :ok = LastConnection.forget()
+
+      for {app, pod} <- [
+            {"registry.example/team/pace-keeper", "pace-keeper-0"},
+            {"", "gateway-1"}
+          ] do
+        :ok =
+          LastConnection.put(%{
+            "kind" => "kubectl",
+            "node" => "#{pod}@10.0.0.1",
+            "app" => app,
+            "pod" => pod,
+            "kubeconfig" => "/tmp/kubeconfig",
+            "namespace" => "prod"
+          })
+      end
+
+      ids = Enum.map(LastConnection.list(), & &1["id"])
+      s = mounted_bar()
+      s = Phoenix.Component.assign(s, :conn, Map.put(s.assigns.conn, :multiple, true))
+
+      {:halt, refused} = Connection.handle_event("connect_saved_many", %{"ids" => ids}, s)
+      error = refused.assigns.conn.error
+      assert error =~ "different applications"
+      assert error =~ "an unknown application"
+      assert error =~ "pace-keeper-0 runs registry.example/team/pace-keeper"
+      assert error =~ "gateway-1 runs an unknown application"
+      assert error =~ "Uncheck one of them"
+      refute refused.assigns.conn.connecting
     end
 
     test "Disconnect all ends every connection, next to Add connection and Show all" do

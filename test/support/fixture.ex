@@ -46,6 +46,8 @@ defmodule Beamdash.Test.Fixture do
 
   @doc "A socket with the `:conn` the `Connection` on_mount hook assigns, for a direct `mount/3`."
   def with_conn(socket) do
+    socket = Phoenix.Component.assign(socket, :timezone, Beamdash.Settings.timezone())
+
     Phoenix.Component.assign(socket, :conn, %{
       server: Beamdash.Target,
       selected_node: nil,

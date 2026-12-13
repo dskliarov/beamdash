@@ -19,6 +19,7 @@ defmodule BeamdashWeb.SysDock do
   attr :collapsed, :boolean, required: true
   attr :pending, :any, default: nil, doc: "{pid, :enable | :disable} while sys:trace is switched"
   attr :syntax, :atom, required: true
+  attr :timezone, :string, required: true, doc: "the zone trace times are shown in"
 
   attr :server, :any,
     required: true,
@@ -80,6 +81,7 @@ defmodule BeamdashWeb.SysDock do
             label={p.label}
             pending={pending(@pending, p.pid)}
             syntax={@syntax}
+            timezone={@timezone}
           />
           <.live_component
             :if={p.kind == :state}
@@ -92,6 +94,7 @@ defmodule BeamdashWeb.SysDock do
             proc_kind={p.proc_kind}
             server={@server}
             syntax={@syntax}
+            timezone={@timezone}
           />
           <.live_component
             :if={p.kind == :tree}

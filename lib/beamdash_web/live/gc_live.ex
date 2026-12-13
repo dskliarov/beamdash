@@ -57,7 +57,7 @@ defmodule BeamdashWeb.GCLive do
     {:ok, socket}
   end
 
-  # /gc?pid=<0.1.0> opens that process's panel, as /?pid= does on Processes.
+  # /gc?pid=<0.1.0> opens that process's panel, as /processes?pid= does on Processes.
   @impl true
   def handle_params(%{"pid" => pid}, _uri, socket) do
     if connected?(socket) and socket.assigns.status == :connected,
@@ -512,6 +512,7 @@ defmodule BeamdashWeb.GCLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected} class="help">
@@ -671,6 +672,7 @@ defmodule BeamdashWeb.GCLive do
           <p :if={!@detail and !@detail_note} class="muted">Loading…</p>
           <GCDetails.panel
             :if={@detail}
+            timezone={@timezone}
             details={@detail}
             history={@history}
             syntax={@syntax}

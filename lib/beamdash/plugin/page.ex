@@ -48,6 +48,8 @@ defmodule Beamdash.Plugin.Page do
     * `@node`: the attached node, or `nil` when none is attached.
     * `@syntax`: `:erlang` or `:elixir`, the syntax the user picked. Pass it
       to `Beamdash.Plugin.Format`.
+    * `@timezone`: the zone times are shown in (from the beamdash settings).
+      Pass it to `Beamdash.Clock`. The page re-renders when it changes.
     * `@beamdash_target`: the `Beamdash.Target` server. Pass it to
       `Beamdash.Plugin.rpc/5` as `target:`.
 
@@ -79,6 +81,7 @@ defmodule Beamdash.Plugin.Page do
   `"target"`, a `Beamdash.Target` server to use instead of the default.
   """
 
+  alias Beamdash.Settings
   alias Beamdash.Target
   alias Phoenix.LiveView.Socket
 
@@ -102,6 +105,15 @@ defmodule Beamdash.Plugin.Page do
   @callback connection_changed(event :: term(), Socket.t()) :: {:noreply, Socket.t()}
 
   @optional_callbacks plugin_mount: 3, plugin_info: 2, connection_changed: 2
+
+  # Settings broadcasts on the "settings" topic that a page doesn't act on
+  @settings_messages [
+    :beamdash_syntax,
+    :beamdash_jev,
+    :beamdash_backend,
+    :beamdash_notebooks_dir,
+    :beamdash_kubeconfig_dir
+  ]
 
   @doc """
   Makes the calling module a plugin page. It is a LiveView, with `mount/3`
@@ -150,6 +162,8 @@ defmodule Beamdash.Plugin.Page do
         do: quote(do: plugin_info(msg, socket)),
         else: quote(do: {:noreply, socket})
 
+    settings_messages = @settings_messages
+
     quote generated: true do
       @impl Phoenix.LiveView
       def mount(params, session, socket) do
@@ -158,6 +172,12 @@ defmodule Beamdash.Plugin.Page do
       end
 
       @impl Phoenix.LiveView
+      def handle_info({:beamdash_timezone, zone}, socket),
+        do: {:noreply, Phoenix.Component.assign(socket, :timezone, zone)}
+
+      def handle_info({tag, _}, socket) when tag in unquote(settings_messages),
+        do: {:noreply, socket}
+
       def handle_info({:beamdash_target, event}, socket) do
         _ = event
         socket = Beamdash.Plugin.Page.__update_node__(socket)
@@ -174,12 +194,17 @@ defmodule Beamdash.Plugin.Page do
   @doc false
   def __mount__(session, socket) do
     target = session["target"] || Target
-    if Phoenix.LiveView.connected?(socket), do: :ok = Target.subscribe(target)
+
+    if Phoenix.LiveView.connected?(socket) do
+      :ok = Target.subscribe(target)
+      Phoenix.PubSub.subscribe(Beamdash.PubSub, "settings")
+    end
 
     socket
     |> Phoenix.Component.assign(
       plugin: plugin(session["plugin_app"], session["plugin_module"]),
       syntax: session["syntax"] || :erlang,
+      timezone: Settings.timezone(),
       beamdash_target: target
     )
     |> __update_node__()

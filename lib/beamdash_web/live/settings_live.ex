@@ -13,6 +13,7 @@ defmodule BeamdashWeb.SettingsLive do
        nx_on: Jev.configured?(:nx),
        models: Jev.configured_backends(),
        kev_port_error: nil,
+       timezone_error: nil,
        rpc_timeout_error: nil,
        trace_timeout_error: nil,
        trace_call_limit_error: nil,
@@ -226,6 +227,22 @@ defmodule BeamdashWeb.SettingsLive do
   def handle_event("reset_notebooks_dir", _, socket) do
     :ok = Settings.reset_notebooks_dir()
     {:noreply, assign(socket, notebooks_dir: tilde(Settings.notebooks_dir()))}
+  end
+
+  # The page follows the change itself: the Syntax hook broadcasts it.
+  def handle_event("set_timezone", %{"timezone" => zone}, socket) do
+    case Settings.put_timezone(zone) do
+      :ok ->
+        {:noreply, assign(socket, timezone_error: nil)}
+
+      {:error, :unknown_zone} ->
+        {:noreply, assign(socket, timezone_error: "Unknown time zone #{zone}.")}
+    end
+  end
+
+  def handle_event("reset_timezone", _, socket) do
+    :ok = Settings.reset_timezone()
+    {:noreply, assign(socket, timezone_error: nil)}
   end
 
   # what is typed, so a re-render (a picked folder) keeps it
@@ -475,6 +492,7 @@ defmodule BeamdashWeb.SettingsLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
       <h2>Settings</h2>
       <section class="mem-panel settings-card" aria-labelledby="conn-setting-heading">
@@ -666,6 +684,31 @@ defmodule BeamdashWeb.SettingsLive do
             class="secondary"
             phx-click="reset_notebooks_dir"
           >Reset</button>
+        </form>
+      </section>
+      <section class="mem-panel settings-card" aria-labelledby="timezone-setting-heading">
+        <h3 id="timezone-setting-heading">Time zone</h3>
+        <form id="timezone-form" class="settings-toggle-row" phx-submit="set_timezone">
+          <div>
+            <label for="timezone-select"><strong>Show times in</strong></label>
+            <p class="muted small" id="timezone-help">
+              Every timestamp is shown in this zone. The default is this computer's zone
+              ({Settings.system_timezone()}). Stored and exported times stay UTC.
+            </p>
+            <select id="timezone-select" name="timezone" aria-describedby="timezone-help">
+              <option :for={zone <- Tzdata.zone_list()} value={zone} selected={zone == @timezone}>
+                {zone}
+              </option>
+            </select>
+            <p :if={@timezone_error} class="error small" role="alert">{@timezone_error}</p>
+          </div>
+          <button type="submit">Save</button>
+          <button
+            :if={@timezone != Settings.system_timezone()}
+            type="button"
+            class="secondary"
+            phx-click="reset_timezone"
+          >Use computer zone</button>
         </form>
       </section>
       <section class="mem-panel settings-card" aria-labelledby="report-clients-heading">
