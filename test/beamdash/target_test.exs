@@ -224,6 +224,28 @@ defmodule Beamdash.TargetTest do
     assert %{name_domain: :shortnames} = :net_kernel.get_state()
   end
 
+  test "a target needing the other name mode is refused while something is connected", ctx do
+    # The first connect leaves distribution in short names mode with the
+    # peer connected, like a gateway pod in the sidebar.
+    assert {:ok, _} = Target.connect(Atom.to_string(ctx.node), @cookie, ctx.server)
+    assert %{name_domain: :shortnames} = :net_kernel.get_state()
+
+    # A second connection to a long-named node must not restart
+    # distribution underneath the first one.
+    other =
+      start_supervised!({Target, name: :"target_#{System.unique_integer([:positive])}"},
+        id: :other_target
+      )
+
+    assert {:error, {:name_domain_conflict, :"nonexistent@198.51.100.1", :longnames, connected}} =
+             Target.connect("nonexistent@198.51.100.1", @cookie, other)
+
+    assert ctx.node in connected
+    assert ctx.node in Node.list(:connected)
+    assert %{name_domain: :shortnames} = :net_kernel.get_state()
+    assert %{status: :connected} = Target.status(ctx.server)
+  end
+
   defp fake_kubectl(script) do
     dir =
       Path.join(

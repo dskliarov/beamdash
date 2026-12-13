@@ -206,6 +206,24 @@ defmodule Beamdash.Format do
     do:
       "This target needs the other short/long name mode, but beamdash itself was started as a named node (-sname/-name), so it can't switch automatically. Restart beamdash without -sname/-name, or with the mode this target needs."
 
+  def error({:name_domain_conflict, target, mode, connected}) do
+    {needs, others} =
+      case mode do
+        :longnames ->
+          {"a fully qualified host name (long names)", "short host names"}
+
+        :shortnames ->
+          {"a short host name (short names)", "fully qualified host names (long names)"}
+      end
+
+    "#{target} uses #{needs}, but beamdash is still connected to " <>
+      "#{Enum.map_join(connected, ", ", &to_string/1)}, which use #{others}. " <>
+      "beamdash was started without its own distribution carrier, so it can only " <>
+      "use one kind of node name at a time, and switching would drop those " <>
+      "connections. Disconnect them first, or restart beamdash with `make run` " <>
+      "to keep both kinds connected at once."
+  end
+
   def error({:agent_load_failed, reason}),
     do: "Connected, but could not load the agent into the target: #{inspect(reason)}"
 
