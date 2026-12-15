@@ -37,6 +37,7 @@ defmodule Beamdash.Settings do
   @reconnect_key {__MODULE__, :auto_reconnect}
   @multi_key {__MODULE__, :multiple_connections}
   @same_app_key {__MODULE__, :same_application_only}
+  @docker_key {__MODULE__, :docker_connections}
   @snapshots_key {__MODULE__, :snapshots_enabled}
   @source_dirs_key {__MODULE__, :source_dirs}
   @ai_key {__MODULE__, :ai_provider}
@@ -466,6 +467,34 @@ defmodule Beamdash.Settings do
   end
 
   @doc """
+  Whether the connection bar offers Docker as a connection method (see
+  `Beamdash.Docker`). Off by default: few people connect to nodes in local
+  containers, and it only works where the host can reach container IPs
+  (Linux, including WSL2), so the tab would mostly be noise. Turning it off
+  only hides the tab: connections made through it stay, and saved Docker
+  connections still connect from the Saved tab.
+
+  It is saved only while on, as `"docker_connections": true`.
+  """
+  def docker_connections? do
+    case :persistent_term.get(@docker_key, nil) do
+      nil ->
+        enabled = read()["docker_connections"] == true
+        :persistent_term.put(@docker_key, enabled)
+        enabled
+
+      enabled ->
+        enabled
+    end
+  end
+
+  def put_docker_connections(enabled) when is_boolean(enabled) do
+    :persistent_term.put(@docker_key, enabled)
+    save("docker_connections", if(enabled, do: true))
+    :ok
+  end
+
+  @doc """
   Whether snapshot collection is on: `Beamdash.Sampler` stores process
   snapshots and anomaly history, and the Snapshots tab and the History tab
   are shown. Off until switched on in Settings; saved for the next start.
@@ -598,6 +627,7 @@ defmodule Beamdash.Settings do
     :persistent_term.erase(@reconnect_key)
     :persistent_term.erase(@multi_key)
     :persistent_term.erase(@same_app_key)
+    :persistent_term.erase(@docker_key)
     :persistent_term.erase(@snapshots_key)
     :persistent_term.erase(@source_dirs_key)
     :persistent_term.erase(@ai_key)

@@ -23,6 +23,7 @@ defmodule BeamdashWeb.SettingsLive do
        auto_reconnect: Settings.auto_reconnect?(),
        multiple_connections: Settings.multiple_connections?(),
        same_application_only: Settings.same_application_only?(),
+       docker_connections: Settings.docker_connections?(),
        snapshots_enabled: Settings.snapshots_enabled?(),
        saved_connections: saved(),
        browser: nil,
@@ -324,6 +325,29 @@ defmodule BeamdashWeb.SettingsLive do
     {:noreply, assign(socket, same_application_only: enabled)}
   end
 
+  # Turning it off only hides the Docker tab, so connections made through
+  # it are left alone. A bar that has the Docker tab open moves to Direct,
+  # which is also what it opens on next time.
+  def handle_event("toggle_docker_connections", _, socket) do
+    enabled = not Settings.docker_connections?()
+    :ok = Settings.put_docker_connections(enabled)
+    conn = socket.assigns.conn
+
+    method =
+      if not enabled and conn.method == :docker do
+        :ok = Settings.put_connection_method(:direct)
+        :direct
+      else
+        conn.method
+      end
+
+    {:noreply,
+     assign(socket,
+       docker_connections: enabled,
+       conn: Map.merge(conn, %{docker: enabled, method: method})
+     )}
+  end
+
   def handle_event("toggle_auto_reconnect", _, socket) do
     enabled = not Settings.auto_reconnect?()
     :ok = Settings.put_auto_reconnect(enabled)
@@ -517,6 +541,28 @@ defmodule BeamdashWeb.SettingsLive do
         <p :if={@saved_connections} class="muted small">
           Kept in <span class="mono">{LastConnection.path()}</span>, readable only by you.
         </p>
+        <div class="settings-toggle-row">
+          <div>
+            <strong id="docker-setting-label">Docker connections</strong>
+            <p id="docker-setting-help" class="muted small">
+              Add a Docker tab to the connection bar, for connecting to Erlang and Elixir nodes
+              in containers running on this machine. It needs a host that can reach container
+              IPs, so Linux or WSL2, not Docker Desktop on macOS. Turning it off only hides the
+              tab: connections made through it stay, and saved ones still connect from Saved.
+            </p>
+          </div>
+          <button
+            type="button"
+            id="docker-connections"
+            role="switch"
+            aria-checked={to_string(@docker_connections)}
+            aria-labelledby="docker-setting-label"
+            aria-describedby="docker-setting-help"
+            phx-click="toggle_docker_connections"
+            class={["settings-switch", @docker_connections && "on"]}
+          ><span class="settings-switch-knob" aria-hidden="true"></span></button>
+          <span class="small" role="status">{if @docker_connections, do: "On", else: "Off"}</span>
+        </div>
         <div class="settings-toggle-row">
           <div>
             <strong id="multiple-setting-label">Allow multiple connections</strong>

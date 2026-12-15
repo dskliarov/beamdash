@@ -82,8 +82,9 @@ defmodule BeamdashWeb.Connection do
           saved: saved,
           selected: LastConnection.selected(),
           error: nil,
-          method: Settings.connection_method(),
+          method: visible_method(Settings.connection_method()),
           multiple: Settings.multiple_connections?(),
+          docker: Settings.docker_connections?(),
           panel: false,
           only_selected: :persistent_term.get(@only_selected, false),
           kube_cluster: cluster,
@@ -216,7 +217,7 @@ defmodule BeamdashWeb.Connection do
     case method do
       "direct" -> {:halt, select_conn_method(socket, :direct)}
       "kubectl" -> {:halt, select_conn_method(socket, :kubectl)}
-      "docker" -> {:halt, select_conn_method(socket, :docker)}
+      "docker" -> {:halt, select_conn_method(socket, visible_method(:docker))}
       "saved" -> {:halt, select_conn_method(socket, :saved)}
       _ -> {:halt, socket}
     end
@@ -1142,6 +1143,15 @@ defmodule BeamdashWeb.Connection do
 
   @doc false
   def forget_kube_cache, do: :persistent_term.erase(@kube_cache)
+
+  @doc """
+  The connection method the bar shows for `method`: Docker only while it is
+  switched on in Settings (`Settings.docker_connections?/0`), Direct in its
+  place otherwise. The last method is remembered across starts, so without
+  this a bar could open on a Docker tab that has been turned off since.
+  """
+  def visible_method(:docker), do: if(Settings.docker_connections?(), do: :docker, else: :direct)
+  def visible_method(method), do: method
 
   defp select_conn_method(socket, method) do
     :ok = Settings.put_connection_method(method)

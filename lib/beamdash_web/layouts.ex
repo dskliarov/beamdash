@@ -261,6 +261,7 @@ defmodule BeamdashWeb.Layouts do
                 {kube_method_label()}
               </button>
               <button
+                :if={@conn[:docker]}
                 type="button"
                 class={["seg-btn", Map.get(@conn, :method, :direct) == :docker && "active"]}
                 aria-pressed={to_string(Map.get(@conn, :method, :direct) == :docker)}

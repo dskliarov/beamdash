@@ -282,7 +282,9 @@ name and cookie off the pod itself, then opens the `kubectl port-forward`
 tunnels distribution needs to reach it; no `node@host` or cookie to type.
 
 To connect to a node running in a local Docker container (a `docker compose`
-stack, say), switch the connection bar to **Docker**. beamdash looks through
+stack, say), first turn on **Settings → Docker connections**: the Docker tab
+is hidden until you do, since most people never need it. Then switch the
+connection bar to **Docker**. beamdash looks through
 the running containers (`docker ps`, then `docker top` for each) and lists the
 ones with an Erlang or Elixir node started with `-name` or `-sname`; pick one
 and click **Connect**. The node name and cookie are read from the BEAM's
