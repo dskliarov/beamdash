@@ -207,6 +207,11 @@ defmodule BeamdashWeb.Layouts do
         plugins={(@conn && @conn[:plugins]) || []}
         compare={multiple_connections?(@conn)}
       />
+      <%!-- Settings stays reachable before the first connection: some of
+           them, such as Docker connections, change how you connect. --%>
+      <div :if={not connection_up?(@conn)} class="header-tools">
+        <.settings_link active={@active} shortcut={false} />
+      </div>
 
       <div :if={@conn} class="conn-line">
         <div
@@ -840,6 +845,27 @@ defmodule BeamdashWeb.Layouts do
   defp visible_tab?(:compare, _snapshots?, compare?), do: compare?
   defp visible_tab?(_key, _snapshots?, _compare?), do: true
 
+  attr :active, :any, required: true
+  attr :shortcut, :boolean, default: true, doc: "whether `g ,` opens it, which needs the tabs"
+
+  # The gear that opens Settings. It sits at the end of the tabs when
+  # connected, and on its own before that (see header/1). Its shortcut is
+  # handled by the tabs' NavOverflow hook, so without the tabs it has none.
+  defp settings_link(assigns) do
+    ~H"""
+    <.link
+      navigate="/settings"
+      class={["tab", "settings-tab", @active == :settings && "active"]}
+      title={if @shortcut, do: "Settings — g ,", else: "Settings"}
+      data-key={@shortcut && ","}
+      aria-label="Settings"
+      aria-current={@active == :settings && "page"}
+    >
+      ⚙
+    </.link>
+    """
+  end
+
   attr :active, :any, required: true, doc: "a tab's key, or {:plugin, app, slug}"
   attr :syntax, :atom, required: true
 
@@ -939,16 +965,7 @@ defmodule BeamdashWeb.Layouts do
           {label}
         </button>
       </div>
-      <.link
-        navigate="/settings"
-        class={["tab", "settings-tab", @active == :settings && "active"]}
-        title="Settings — g ,"
-        data-key=","
-        aria-label="Settings"
-        aria-current={@active == :settings && "page"}
-      >
-        ⚙
-      </.link>
+      <.settings_link active={@active} />
       <button
         type="button"
         class="help-btn"
