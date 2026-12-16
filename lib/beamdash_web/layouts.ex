@@ -506,15 +506,19 @@ defmodule BeamdashWeb.Layouts do
                 disabled={@conn.kube_pods == [] or not is_nil(@conn[:connecting])}
               >
                 <legend class="field-label">Pods</legend>
-                <label :for={p <- @conn.kube_pods} class="kube-pod-check">
-                  <input
-                    type="checkbox"
-                    name="pods[]"
-                    value={p}
-                    checked={p in Map.get(@conn, :kube_pods_checked, [])}
-                  />
-                  {p}
-                </label>
+                <%!-- A namespace can have dozens of pods, so the list scrolls
+                     in a box of its own instead of stretching the panel. --%>
+                <div class="kube-pods-list">
+                  <label :for={p <- @conn.kube_pods} class="kube-pod-check">
+                    <input
+                      type="checkbox"
+                      name="pods[]"
+                      value={p}
+                      checked={p in Map.get(@conn, :kube_pods_checked, [])}
+                    />
+                    {p}
+                  </label>
+                </div>
               </fieldset>
             </form>
             <p :if={@conn[:kube_pods] == []} class="conn-hint muted small">

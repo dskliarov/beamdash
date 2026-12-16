@@ -1087,6 +1087,9 @@ table.gc-events td, table.gc-events th { padding: 3px 8px; }
 .saved-connections { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 186px; overflow-y: auto; }
 .kube-pods { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; border: 0; margin: 0; padding: 0 16px 0 0; min-width: 0; }
 .conn-row .kube-pods { grid-column: 1 / -1; }
+/* The pod checkboxes stop at 200px and scroll, so a namespace with dozens
+   of pods doesn't push the rest of the page down. */
+.kube-pods-list { align-self: stretch; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-height: 200px; overflow-y: auto; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .kube-pod-check { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .saved-connection { display: flex; align-items: center; gap: 8px; }
 .saved-connection .saved-connect { flex: 1; min-width: 0; height: auto; padding: 5px 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; line-height: 1.25; }
