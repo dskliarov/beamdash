@@ -66,6 +66,7 @@ defmodule BeamdashWeb.Layouts do
   end
 
   defp saved_title(%{"kind" => "kubectl"} = entry), do: entry["pod"]
+  defp saved_title(%{"kind" => "docker"} = entry), do: entry["container"]
   defp saved_title(entry), do: entry["node"]
 
   defp saved_meta(%{"kind" => "kubectl"} = entry) do
@@ -74,7 +75,21 @@ defmodule BeamdashWeb.Layouts do
     |> Enum.join(" · ")
   end
 
+  defp saved_meta(%{"kind" => "docker"} = entry), do: "docker · #{entry["node"]}"
   defp saved_meta(_entry), do: "direct"
+
+  attr :target, :map, required: true, doc: "a local Docker container: its name"
+
+  defp docker_labels(assigns) do
+    ~H"""
+    <span class="kube-target">
+      <span class="kube-part">
+        <span class="kube-key">container</span>
+        <strong>{@target.container}</strong>
+      </span>
+    </span>
+    """
+  end
 
   defp shown_connections(%{connections: connections, server: server} = conn) do
     if conn[:only_selected],
@@ -192,6 +207,11 @@ defmodule BeamdashWeb.Layouts do
         plugins={(@conn && @conn[:plugins]) || []}
         compare={multiple_connections?(@conn)}
       />
+      <%!-- Settings stays reachable before the first connection: some of
+           them, such as Docker connections, change how you connect. --%>
+      <div :if={not connection_up?(@conn)} class="header-tools">
+        <.settings_link active={@active} shortcut={false} />
+      </div>
 
       <div :if={@conn} class="conn-line">
         <div
@@ -244,6 +264,16 @@ defmodule BeamdashWeb.Layouts do
                 phx-value-method="kubectl"
               >
                 {kube_method_label()}
+              </button>
+              <button
+                :if={@conn[:docker]}
+                type="button"
+                class={["seg-btn", Map.get(@conn, :method, :direct) == :docker && "active"]}
+                aria-pressed={to_string(Map.get(@conn, :method, :direct) == :docker)}
+                phx-click="set_conn_method"
+                phx-value-method="docker"
+              >
+                Docker
               </button>
               <button
                 type="button"
@@ -476,15 +506,19 @@ defmodule BeamdashWeb.Layouts do
                 disabled={@conn.kube_pods == [] or not is_nil(@conn[:connecting])}
               >
                 <legend class="field-label">Pods</legend>
-                <label :for={p <- @conn.kube_pods} class="kube-pod-check">
-                  <input
-                    type="checkbox"
-                    name="pods[]"
-                    value={p}
-                    checked={p in Map.get(@conn, :kube_pods_checked, [])}
-                  />
-                  {p}
-                </label>
+                <%!-- A namespace can have dozens of pods, so the list scrolls
+                     in a box of its own instead of stretching the panel. --%>
+                <div class="kube-pods-list">
+                  <label :for={p <- @conn.kube_pods} class="kube-pod-check">
+                    <input
+                      type="checkbox"
+                      name="pods[]"
+                      value={p}
+                      checked={p in Map.get(@conn, :kube_pods_checked, [])}
+                    />
+                    {p}
+                  </label>
+                </div>
               </fieldset>
             </form>
             <p :if={@conn[:kube_pods] == []} class="conn-hint muted small">
@@ -550,6 +584,56 @@ defmodule BeamdashWeb.Layouts do
               Binaries are listed from {@conn.kube_pod}. Every checked pod connects with the one you pick.
             </p>
           </div>
+
+          <div :if={Map.get(@conn, :method, :direct) == :docker} class="conn-rows">
+            <form
+              :if={Map.get(@conn, :docker_nodes) not in [nil, []]}
+              id="connect-docker-form"
+              phx-submit="connect_docker"
+              phx-change="select_docker_container"
+              class="conn-row"
+            >
+              <label class="field-label" for="docker-container">Container</label>
+              <select
+                id="docker-container"
+                name="container"
+                disabled={not is_nil(@conn[:connecting])}
+              >
+                <option
+                  :for={n <- @conn.docker_nodes}
+                  value={n.container}
+                  selected={n.container == @conn.docker_container}
+                >
+                  {n.container} · {n.node}
+                </option>
+              </select>
+              <button type="submit" disabled={not is_nil(@conn[:connecting])}>
+                {if @conn[:connecting], do: "Connecting…", else: "Connect"}
+              </button>
+            </form>
+            <p id="docker-hint" class="conn-hint muted small" role="status">
+              <span :if={@conn[:docker_listing]}>
+                Looking for Erlang and Elixir nodes in the running containers…
+              </span>
+              <span :if={!@conn[:docker_listing] && @conn[:docker_nodes] == []}>
+                No running container has an Erlang or Elixir node started with
+                <span class="mono">-name</span>
+                or <span class="mono">-sname</span>.
+              </span>
+              <span :if={!@conn[:docker_listing] && @conn[:docker_nodes] not in [nil, []]}>
+                The node name and cookie are read from the container.
+              </span>
+              <button
+                type="button"
+                id="docker-refresh"
+                class="secondary small-btn"
+                phx-click="list_docker"
+                disabled={@conn[:docker_listing] == true or not is_nil(@conn[:connecting])}
+              >
+                Refresh
+              </button>
+            </p>
+          </div>
         </div>
 
         <div
@@ -567,6 +651,7 @@ defmodule BeamdashWeb.Layouts do
           <div :if={length(Map.get(@conn, :connections, [])) <= 1} class="connected-single">
             <span class="connected-name">
               <.kube_labels :if={@conn[:kube_target]} target={@conn.kube_target} />
+              <.docker_labels :if={@conn[:docker_target]} target={@conn.docker_target} />
               <strong>{@conn.node}</strong>
               <.disconnect_x label={@conn.node} />
             </span>
@@ -599,6 +684,7 @@ defmodule BeamdashWeb.Layouts do
                 <span class={["dot", c.status != :connected && "dot-wait"]} aria-hidden="true"></span>
                 <span class="connected-name">
                   <.kube_labels :if={c[:kube_target]} target={c.kube_target} />
+                  <.docker_labels :if={c[:docker_target]} target={c.docker_target} />
                   <strong>{c.node}</strong>
                 </span>
               </a>
@@ -763,6 +849,27 @@ defmodule BeamdashWeb.Layouts do
   defp visible_tab?(:compare, _snapshots?, compare?), do: compare?
   defp visible_tab?(_key, _snapshots?, _compare?), do: true
 
+  attr :active, :any, required: true
+  attr :shortcut, :boolean, default: true, doc: "whether `g ,` opens it, which needs the tabs"
+
+  # The gear that opens Settings. It sits at the end of the tabs when
+  # connected, and on its own before that (see header/1). Its shortcut is
+  # handled by the tabs' NavOverflow hook, so without the tabs it has none.
+  defp settings_link(assigns) do
+    ~H"""
+    <.link
+      navigate="/settings"
+      class={["tab", "settings-tab", @active == :settings && "active"]}
+      title={if @shortcut, do: "Settings — g ,", else: "Settings"}
+      data-key={@shortcut && ","}
+      aria-label="Settings"
+      aria-current={@active == :settings && "page"}
+    >
+      ⚙
+    </.link>
+    """
+  end
+
   attr :active, :any, required: true, doc: "a tab's key, or {:plugin, app, slug}"
   attr :syntax, :atom, required: true
 
@@ -862,16 +969,7 @@ defmodule BeamdashWeb.Layouts do
           {label}
         </button>
       </div>
-      <.link
-        navigate="/settings"
-        class={["tab", "settings-tab", @active == :settings && "active"]}
-        title="Settings — g ,"
-        data-key=","
-        aria-label="Settings"
-        aria-current={@active == :settings && "page"}
-      >
-        ⚙
-      </.link>
+      <.settings_link active={@active} />
       <button
         type="button"
         class="help-btn"

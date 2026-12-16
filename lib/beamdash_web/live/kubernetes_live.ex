@@ -88,6 +88,7 @@ defmodule BeamdashWeb.KubernetesLive do
       assign(assigns,
         connected: connected,
         direct?: source == :direct,
+        docker: if(match?({:docker, _}, source), do: elem(source, 1)),
         pod: if(match?({:kubectl, _}, source), do: elem(source, 1)),
         kube_error: if(match?({:error, _}, read), do: elem(read, 1)),
         info: info,
@@ -111,6 +112,10 @@ defmodule BeamdashWeb.KubernetesLive do
 
       <p :if={@direct?} class="help" role="status">
         This connection was made directly, not through kubectl, so it has no pod to show.
+      </p>
+
+      <p :if={@docker} class="help" role="status">
+        This node runs in the local Docker container <span class="mono">{@docker.container}</span>, not in a Kubernetes pod, so there is no pod to show.
       </p>
 
       <section :if={@pod} class="kube-pod">
