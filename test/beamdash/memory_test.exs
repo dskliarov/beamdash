@@ -82,10 +82,21 @@ defmodule Beamdash.MemoryTest do
   test "garbage collecting frees binaries held but no longer used", ctx do
     # (system processes release some too, so ask for more than a few)
     _ = Memory.recon_status(ctx.node)
+
+    # Count the holder's own binaries: the node-wide total also moves with
+    # whatever else the peer allocates, which made this check flaky on CI.
+    holder_bytes = fn ->
+      pid = :erpc.call(ctx.node, :erlang, :whereis, [:holder])
+      {:binary, bins} = :erpc.call(ctx.node, :erlang, :process_info, [pid, :binary])
+      bins |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+    end
+
+    assert holder_bytes.() >= 200_000
+
     {:ok, leaks} = Memory.binary_leaks(ctx.node, 50)
     assert leaks.source == if(Code.ensure_loaded?(:recon), do: :recon, else: :builtin)
     # the holder's two binaries, freed by the collection
-    assert leaks.binary_before - leaks.binary_after >= 200_000
+    assert holder_bytes.() == 0
     assert Enum.any?(leaks.processes, &(&1.name == :holder and &1.value == 2))
 
     # before/after of every kind (a collection can briefly raise the total:
