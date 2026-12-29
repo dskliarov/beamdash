@@ -480,6 +480,40 @@ defmodule Beamdash.ConnectionBarTest do
     assert Connection.kube_target(:direct, clusters) == nil
   end
 
+  test "header refreshes run outside the page and ignore stale replies", %{node: node} do
+    {:ok, _} = Target.connect(Atom.to_string(node), Fixture.cookie())
+    s = socket()
+    s = Phoenix.Component.assign(s, :conn, %{s.assigns.conn | status: :connected, node: node})
+    assert {:halt, pending} = Connection.handle_info(:beamdash_conn_tick, s)
+    ref = pending.assigns.conn.info_ref
+    assert is_reference(ref)
+    assert pending.assigns.conn.info == nil
+    assert {:halt, second} = Connection.handle_info(:beamdash_conn_tick, pending)
+    assert second.assigns.conn.info_ref == ref
+
+    assert {:halt, ^pending} =
+             Connection.handle_info(
+               {:beamdash_conn_info, make_ref(), {:ok, %{node: node}}},
+               pending
+             )
+
+    assert_receive {:beamdash_conn_info, ^ref, {:ok, %{node: ^node}}} = reply, 2000
+    assert {:halt, ready} = Connection.handle_info(reply, pending)
+    assert ready.assigns.conn.info_ref == nil
+    assert ready.assigns.conn.info.process_count > 0
+
+    assert {:halt, pending} = Connection.handle_info(:beamdash_conn_tick, ready)
+
+    assert {:halt, failed} =
+             Connection.handle_info(
+               {:beamdash_conn_info, pending.assigns.conn.info_ref, {:error, :timeout}},
+               pending
+             )
+
+    assert failed.assigns.conn.info_ref == nil
+    assert failed.assigns.conn.info == ready.assigns.conn.info
+  end
+
   test "Connect, node info, then Disconnect, as the bar shows them", %{node: node} do
     :ok = Target.subscribe()
 

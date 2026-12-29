@@ -2,7 +2,7 @@ defmodule BeamdashWeb.SystemLive do
   @moduledoc """
   The node at a glance: system and architecture, memory usage, CPUs and
   threads, statistics, and system counts against their limits. Refreshed
-  every 10 s or on demand.
+  every 10 s or on demand.
   """
   use Phoenix.LiveView
 
@@ -73,7 +73,7 @@ defmodule BeamdashWeb.SystemLive do
       <%= if @status == :connected and @info do %>
         <div class="sys-head">
           <span class="muted small">
-            Updated {Beamdash.Clock.clock(@at, @timezone)} {Beamdash.Clock.label(@timezone)}, every 10 s
+            Updated {Beamdash.Clock.clock(@at, @timezone)} {Beamdash.Clock.label(@timezone)}, every 10 s
           </span>
           <button class="secondary small-btn" phx-click="refresh">Refresh</button>
         </div>

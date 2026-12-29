@@ -1,4 +1,25 @@
 // The Modules editor owns its DOM. The textarea remains the form/fallback value.
+// CodeMirror (~580 KB) is only needed on the Modules and Notebook pages, so it is
+// fetched the first time an editor mounts instead of on every page load.
+let codeMirrorLoading = null;
+function loadCodeMirror() {
+  if (globalThis.BeamCodeMirror) return Promise.resolve();
+  if (!codeMirrorLoading) {
+    codeMirrorLoading = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = '/assets/vendor/codemirror/editor.js';
+      script.onload = resolve;
+      script.onerror = () => {
+        codeMirrorLoading = null;
+        script.remove();
+        reject(new Error('CodeMirror failed to load'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return codeMirrorLoading;
+}
+
 globalThis.BeamModuleEditor = {
   mounted() {
     this.input = this.el.querySelector('textarea');
@@ -25,7 +46,10 @@ globalThis.BeamModuleEditor = {
       });
       this.resizeObserver.observe(this.el);
     }
-    if (!globalThis.BeamCodeMirror) return;
+    loadCodeMirror().then(() => {
+    if (this.dead) return;
+    // The editor starts from the current textarea value, so its revision is now current.
+    this.revision = this.el.dataset.revision;
     this.editor = globalThis.BeamCodeMirror.createEditor(this.host, {
       doc: this.input.value,
       language: this.el.dataset.language,
@@ -44,6 +68,7 @@ globalThis.BeamModuleEditor = {
     });
     this.el.classList.add('is-codemirror');
     this.editor.requestMeasure();
+    }).catch((error) => console.error(error));
   },
   beforeUpdate() { this.rememberSize(); },
   updated() {

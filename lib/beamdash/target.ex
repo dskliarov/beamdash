@@ -197,6 +197,40 @@ defmodule Beamdash.Target do
 
   def processes(server \\ __MODULE__), do: call_agent(server, :processes, [])
 
+  # Process maps repeat the same fields thousands of times. Compress only the
+  # periodic samples so they don't monopolize a slow port-forward. Use the
+  # existing agent and a fixed expression with no caller-supplied code.
+  {:ok, tokens, _} =
+    :erl_scan.string(~c"term_to_binary(beamdash_agent:processes(), [{compressed, 1}]).")
+
+  {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+  @sample_exprs exprs
+
+  @doc "Reads the same process rows as processes/1 for background snapshots."
+  def sample_processes(server) do
+    case status(server) do
+      %{status: :connected, node: node} ->
+        with {:ok, {:value, bin, _}} when is_binary(bin) <-
+               rpc(node, :erl_eval, :exprs, [@sample_exprs, []]) do
+          decode_sample(bin, node)
+        else
+          {:error, _} = error -> error
+          _ -> {:error, :invalid_sample}
+        end
+
+      _ ->
+        {:error, :not_connected}
+    end
+  end
+
+  defp decode_sample(bin, node) do
+    {:ok, :erlang.binary_to_term(bin, [:safe])}
+  rescue
+    # The first sample may contain registered names or modules not yet known
+    # locally. Let normal distribution handle those atoms on the same node.
+    ArgumentError -> rpc(node, :beamdash_agent, :processes, [])
+  end
+
   @doc """
   The process list and the node's info in one call: `{:ok, {procs, info}}`.
   With `bytes?`, each process also has its `ets` and `binary` bytes (see

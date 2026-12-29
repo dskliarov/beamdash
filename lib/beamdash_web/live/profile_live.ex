@@ -487,8 +487,7 @@ defmodule BeamdashWeb.ProfileLive do
               @available,
               1
             )}, but its release doesn't include tools, and beamdash couldn't load its own tprof there.
-            Add <code>tools</code>
-            to the release's applications to profile it.
+            Add <code>tools</code> to the release's applications to profile it.
           <% else %>
             Profiling uses tprof, which comes with OTP 27 and later; {@node} runs OTP {elem(
               @available,

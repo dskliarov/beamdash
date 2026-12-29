@@ -596,10 +596,52 @@ const LogExport = {
 // once with Highlight.js, whose language is the code element's
 // language-* class. The element is phx-update="ignore", so it stays so.
 // Very large sources are left plain: highlighting them would stall the page.
+// Highlight.js (about 120 KB with the Erlang and Elixir grammars) is fetched the
+// first time a source is shown, not on every page. The grammars register on the
+// library, so they load after it, one at a time.
+let highlightLoading = null;
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = () => {
+      script.remove();
+      reject(new Error(`${src} failed to load`));
+    };
+    document.head.appendChild(script);
+  });
+}
+let highlightReady = false;
+function loadHighlight() {
+  // Gated on the whole chain, not on window.hljs: a grammar that fails after the
+  // library loaded must be retried, not skipped.
+  if (highlightReady) return Promise.resolve();
+  if (!highlightLoading) {
+    highlightLoading = ['highlight.min.js', 'erlang.min.js', 'elixir.min.js']
+      .reduce((chain, file) => chain.then(() => loadScript(`/assets/vendor/highlight/${file}`)), Promise.resolve())
+      .then(() => {
+        highlightReady = true;
+      })
+      .catch((error) => {
+        highlightLoading = null;
+        throw error;
+      });
+  }
+  return highlightLoading;
+}
+
 const Highlight = {
   mounted() {
-    if (!window.hljs || this.el.textContent.length > 500000) return;
-    window.hljs.highlightElement(this.el);
+    if (this.el.textContent.length > 500000) return;
+    loadHighlight()
+      .then(() => {
+        if (!this.dead) window.hljs.highlightElement(this.el);
+      })
+      .catch((error) => console.error(error));
+  },
+  destroyed() {
+    this.dead = true;
   },
 };
 

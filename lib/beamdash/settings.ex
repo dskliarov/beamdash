@@ -612,22 +612,30 @@ defmodule Beamdash.Settings do
 
   @doc "Saves plugin `plugin`'s `value` for `key`; `nil` removes it."
   def put_plugin_setting(plugin, key, value) when is_atom(plugin) and is_binary(key) do
-    all =
-      case read()["plugin_settings"] do
-        %{} = all -> all
-        _ -> %{}
-      end
-
-    name = Atom.to_string(plugin)
-
-    own =
-      all
-      |> Map.get(name, %{})
-      |> then(&if(value == nil, do: Map.delete(&1, key), else: Map.put(&1, key, value)))
-
-    all = if own == %{}, do: Map.delete(all, name), else: Map.put(all, name, own)
-    save("plugin_settings", if(all != %{}, do: all))
+    put_plugin_settings(plugin, %{key => value})
     :ok
+  end
+
+  @doc false
+  def put_plugin_settings(plugin, changes) when is_atom(plugin) and is_map(changes) do
+    locked(fn ->
+      all =
+        case read()["plugin_settings"] do
+          %{} = all -> all
+          _ -> %{}
+        end
+
+      name = Atom.to_string(plugin)
+
+      own =
+        Enum.reduce(changes, Map.get(all, name, %{}), fn
+          {key, nil}, own when is_binary(key) -> Map.delete(own, key)
+          {key, value}, own when is_binary(key) -> Map.put(own, key, value)
+        end)
+
+      all = if own == %{}, do: Map.delete(all, name), else: Map.put(all, name, own)
+      persist("plugin_settings", if(all != %{}, do: all))
+    end)
   end
 
   @doc "The file the settings are saved in, or `nil` when saving is off."
@@ -706,6 +714,11 @@ defmodule Beamdash.Settings do
   defp save(key, value), do: locked(fn -> write(key, value) end)
 
   defp write(key, value) do
+    persist(key, value)
+    :ok
+  end
+
+  defp persist(key, value) do
     with path when is_binary(path) <- path(),
          :ok <- File.mkdir_p(Path.dirname(path)),
          saved = if(value == nil, do: Map.delete(read(), key), else: Map.put(read(), key, value)),
@@ -714,7 +727,7 @@ defmodule Beamdash.Settings do
          :ok <- File.rename(tmp, path) do
       :ok
     else
-      _ -> :ok
+      _ -> {:error, :unsaved}
     end
   end
 

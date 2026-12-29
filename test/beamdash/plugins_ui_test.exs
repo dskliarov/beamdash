@@ -138,6 +138,40 @@ defmodule Beamdash.PluginsUiTest do
       socket
     end
 
+    test "only an installed plugin's own settings view opens, even before attachment", ctx do
+      File.write!(Path.join(ctx.src, "lib/settings_live.ex"), """
+      defmodule HelloPlugin.SettingsLive do
+        use Phoenix.LiveView
+        def __beamdash_settings__, do: true
+        def render(assigns), do: ~H"<div>Preferences</div>"
+      end
+      """)
+
+      on_exit(fn -> Build.unload([HelloPlugin.SettingsLive]) end)
+      install!(ctx.server, path_spec(ctx.src))
+      socket = settings(ctx)
+      assert render(socket) =~ ~s(id="plugin-settings-toggle-hello_plugin")
+      refute render(socket) =~ ~s(id="plugin-settings-hello_plugin")
+      refute render(event(socket, "plugin_settings", %{"app" => "unknown"})) =~ "data-phx-session"
+
+      params = %{"app" => "hello_plugin", "module" => "Elixir.OtherLive"}
+      opened = event(socket, "plugin_settings", params)
+      assert render(opened) =~ ~s(id="plugin-settings-hello_plugin")
+      assert render(opened) =~ "data-phx-session"
+
+      refute render(event(opened, "plugin_settings", params)) =~
+               ~s(id="plugin-settings-hello_plugin")
+    end
+
+    test "an ordinary plugin has no settings control", ctx do
+      install!(ctx.server, path_spec(ctx.src))
+      socket = settings(ctx)
+      refute render(socket) =~ "plugin-settings-toggle"
+
+      refute render(event(socket, "plugin_settings", %{"app" => "hello_plugin"})) =~
+               "plugin-settings-hello_plugin"
+    end
+
     test "the card: the add form, examples, warning and the plugins dir", ctx do
       html = ctx |> settings() |> render()
       assert html =~ ~s(id="plugin-add-form")

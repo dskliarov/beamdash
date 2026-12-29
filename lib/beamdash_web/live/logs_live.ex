@@ -531,6 +531,7 @@ defmodule BeamdashWeb.LogsLive do
   def handle_async({:set_source, _}, _result, socket), do: {:noreply, socket}
 
   def handle_async(:previous, {:ok, {:ok, entries}}, %{assigns: %{view: :previous}} = socket) do
+    entries = Enum.map(entries, &Group.with_key/1)
     {:noreply, socket |> assign(previous: entries, previous_loading?: false) |> reset_rows()}
   end
 
@@ -796,8 +797,11 @@ defmodule BeamdashWeb.LogsLive do
       |> Enum.reverse()
       |> Enum.map_reduce(next_id, fn entry, next ->
         case Map.fetch(ids, {entry.node, entry.id}) do
-          {:ok, id} -> {Map.merge(entry, %{logs_id: entry.id, id: id}), next}
-          :error -> {Map.merge(entry, %{logs_id: entry.id, id: next}), next + 1}
+          {:ok, id} ->
+            {entry |> Map.merge(%{logs_id: entry.id, id: id}) |> Group.with_key(), next}
+
+          :error ->
+            {entry |> Map.merge(%{logs_id: entry.id, id: next}) |> Group.with_key(), next + 1}
         end
       end)
 
@@ -1408,13 +1412,13 @@ defmodule BeamdashWeb.LogsLive do
             aria-label="Remove pattern filter"
             title="Remove"
           >
-            ✕
+            ×
           </button>
         </span>
         <span :if={@scope} class="chip">
           {scope_label(@scope)}
           <button type="button" phx-click="clear_scope" aria-label="Remove tree filter" title="Remove">
-            ✕
+            ×
           </button>
         </span>
         <label
@@ -1496,10 +1500,10 @@ defmodule BeamdashWeb.LogsLive do
         source={@info.source}
       />
 
-      <p :if={@view == :previous and @previous_loading?} class="muted">
+      <p :if={@view == :previous and @previous_loading?} class="muted" role="status">
         Loading previous container…
       </p>
-      <p :if={@view == :previous and @previous_error} class="error">{@previous_error}</p>
+      <p :if={@view == :previous and @previous_error} class="error" role="alert">{@previous_error}</p>
 
       <p :if={@min_level && @no_level > 0} class="muted small">
         {@no_level} of {@total} lines have no level that could be read from their format, so a level filter hides them.

@@ -1560,8 +1560,7 @@ defmodule BeamdashWeb.BenchLive do
             functions are listed under the function field, and a click fills it in.
             "Send to" <em>All connected nodes</em>
             runs the step on each connected node, one
-            after another, with its own result for each node. <em>Round robin nodes</em>
-            keeps
+            after another, with its own result for each node. <em>Round robin nodes</em> keeps
             one step, and each call goes to the next connected node in turn.
           </dd>
           <dt>HTTP request</dt>
@@ -1615,8 +1614,7 @@ defmodule BeamdashWeb.BenchLive do
           <li><code>{"$uuid": true}</code> a random UUID</li>
           <li>
             <code>{"$string": 8}</code>
-            8 random letters and digits; <code>[4, 12]</code>
-            for a length range
+            8 random letters and digits; <code>[4, 12]</code> for a length range
           </li>
           <li><code>{"$choice": ["a", "b"]}</code> one of the listed values</li>
         </ul>

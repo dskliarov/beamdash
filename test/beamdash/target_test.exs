@@ -47,6 +47,20 @@ defmodule Beamdash.TargetTest do
     refute Enum.any?(procs, &match?(%{initial_call: {:proc_lib, :init_p, 5}}, &1))
   end
 
+  test "background samples preserve remote process fields and identities", ctx do
+    assert {:error, :not_connected} = Target.sample_processes(ctx.server)
+    assert {:ok, _} = Target.connect(Atom.to_string(ctx.node), @cookie, ctx.server)
+    assert {:ok, procs} = Target.processes(ctx.server)
+    kernel = Enum.find(procs, &(&1.registered_name == :kernel_sup))
+    assert {:ok, sample} = Target.sample_processes(ctx.server)
+    received = Enum.find(sample, &(&1.pid == kernel.pid))
+    assert received.initial_call == kernel.initial_call
+    assert received.registered_name == :kernel_sup
+    assert Map.keys(received) |> Enum.sort() == Enum.sort(Map.keys(kernel))
+    assert received.reductions >= kernel.reductions
+    assert received.memory > 0
+  end
+
   test "reconnecting does not reload an unchanged agent", ctx do
     assert {:ok, _} = Target.connect(Atom.to_string(ctx.node), @cookie, ctx.server)
     assert :ok = Target.disconnect(ctx.server)

@@ -71,6 +71,14 @@ defmodule Beamdash.Plugin do
     * CSS goes in `priv/static/plugin.css`. It is loaded on the plugin's
       pages only. Prefix the class names with the plugin's app name.
 
+  ## Installed plugin settings
+
+  To offer a Settings button under Settings → Plugins, include one module
+  using `Phoenix.LiveView` that exports the marker `def __beamdash_settings__, do: true`.
+  The host checks for the export without calling it. This child view mounts
+  on demand even without a target connection. It has no plugin page session.
+  Read preferences with `get_setting/3` and save a form with `put_settings/2`.
+
   ## Keeping history
 
   `get_setting/3` and `put_setting/3` keep a few preferences. For history
@@ -341,6 +349,15 @@ defmodule Beamdash.Plugin do
   @spec put_setting(atom(), String.t(), term()) :: :ok
   def put_setting(plugin, key, value) when is_atom(plugin) and is_binary(key),
     do: Beamdash.Settings.put_plugin_setting(plugin, key, value)
+
+  @doc """
+  Saves a map of string keys to JSON values in one write, retaining other
+  preferences. A nil value removes a key. Returns an error when saving is
+  disabled or the settings file cannot be written.
+  """
+  @spec put_settings(atom(), map()) :: :ok | {:error, :unsaved}
+  def put_settings(plugin, changes) when is_atom(plugin) and is_map(changes),
+    do: Beamdash.Settings.put_plugin_settings(plugin, changes)
 
   @doc """
   Stores `rows` of `kind` for plugin `plugin` (its app name) in beamdash's

@@ -16,13 +16,6 @@ defmodule BeamdashWeb.Layouts do
         </script>
         <script defer src="/deps/phoenix_live_view/phoenix_live_view.js">
         </script>
-        <%!-- Highlight.js 11.9.0 (BSD-3-Clause), vendored: the module source view --%>
-        <script defer src="/assets/vendor/highlight/highlight.min.js">
-        </script>
-        <script defer src="/assets/vendor/highlight/erlang.min.js">
-        </script>
-        <script defer src="/assets/vendor/highlight/elixir.min.js">
-        </script>
         <script defer src="/assets/source_editor.js">
         </script>
         <script defer src="/assets/follow_bottom.js">
@@ -30,8 +23,6 @@ defmodule BeamdashWeb.Layouts do
         <script defer src="/assets/console_completion.js">
         </script>
         <script defer src="/assets/notebook_files.js">
-        </script>
-        <script defer src="/assets/vendor/codemirror/editor.js">
         </script>
         <script defer src="/assets/module_editor.js">
         </script>

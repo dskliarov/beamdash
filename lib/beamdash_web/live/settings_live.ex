@@ -599,8 +599,7 @@ defmodule BeamdashWeb.SettingsLive do
             <label for="kubeconfig-dir"><strong>Kubeconfig directory</strong></label>
             <p class="muted small" id="kubeconfig-dir-help">
               The kubectl connection offers one cluster per <span class="mono">.yaml</span>
-              or <span class="mono">.yml</span>
-              file in this directory.
+              or <span class="mono">.yml</span> file in this directory.
             </p>
             <input
               type="text"
@@ -654,8 +653,7 @@ defmodule BeamdashWeb.SettingsLive do
         />
         <p class="muted small">
           Applies at once to the connection bar in every open tab; resets to
-          <span class="mono">{tilde(Settings.default_kubeconfig_dir())}</span>
-          when beamdash restarts.
+          <span class="mono">{tilde(Settings.default_kubeconfig_dir())}</span> when beamdash restarts.
         </p>
       </section>
       <section class="mem-panel settings-card" aria-labelledby="notebooks-setting-heading">
@@ -922,8 +920,7 @@ defmodule BeamdashWeb.SettingsLive do
               min="1"
               max="65535"
               value={Settings.kev_port() || Jev.kev_port()}
-              class="mono"
-              style="width: 7em"
+              class="mono settings-number"
             />
             <button type="submit" class="small-btn">Save</button>
           </form>
@@ -943,8 +940,7 @@ defmodule BeamdashWeb.SettingsLive do
               min="1"
               max="120"
               value={div(Settings.rpc_timeout(), 1000)}
-              class="mono"
-              style="width: 7em"
+              class="mono settings-number"
             />
             <button type="submit" class="small-btn">Save</button>
           </form>
@@ -966,8 +962,7 @@ defmodule BeamdashWeb.SettingsLive do
               min="1"
               max="120"
               value={div(Settings.trace_timeout(), 1000)}
-              class="mono"
-              style="width: 7em"
+              class="mono settings-number"
             />
             <button type="submit" class="small-btn">Save</button>
           </form>
@@ -993,8 +988,7 @@ defmodule BeamdashWeb.SettingsLive do
               min="1"
               max="1000000"
               value={Settings.trace_call_limit()}
-              class="mono"
-              style="width: 7em"
+              class="mono settings-number"
             />
             <button type="submit" class="small-btn">Save</button>
           </form>
@@ -1114,6 +1108,8 @@ defmodule BeamdashWeb.SettingsLive do
         <p :if={@ai_notice} role="status">{@ai_notice}</p>
       </section>
       <PluginsSettings.card
+        parent_socket={if @plugin_settings_open, do: @socket}
+        settings_open={@plugin_settings_open}
         plugins={@plugins}
         dir={@plugins_dir}
         spec={@plugin_spec}

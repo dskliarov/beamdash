@@ -72,6 +72,7 @@ defmodule BeamdashWeb.Connection do
           node: node,
           connections: listed(clusters.kube_clusters),
           info: nil,
+          info_ref: nil,
           node_input: if(node, do: Atom.to_string(node), else: last_node(direct["node"] || "")),
           cookie_input: direct["cookie"] || "",
           saved: saved,
@@ -547,6 +548,22 @@ defmodule BeamdashWeb.Connection do
 
   def handle_info(:beamdash_restore_saved_kube, socket), do: {:halt, socket}
 
+  def handle_info({:beamdash_conn_info, ref, result}, socket) do
+    conn = socket.assigns.conn
+
+    if conn[:info_ref] == ref do
+      case result do
+        {:ok, %{node: node} = info} when node == conn.node and conn.status == :connected ->
+          {:halt, update(socket, info_ref: nil, info: info)}
+
+        _ ->
+          {:halt, update(socket, info_ref: nil)}
+      end
+    else
+      {:halt, socket}
+    end
+  end
+
   def handle_info(:beamdash_conn_tick, socket) do
     Process.send_after(self(), :beamdash_conn_tick, @refresh_ms)
     {:halt, socket |> leave_if_all_lost() |> refresh()}
@@ -897,6 +914,10 @@ defmodule BeamdashWeb.Connection do
       status: status,
       node: node,
       info: if(status == :connected and node == conn.node, do: conn.info),
+      info_ref:
+        if(status == :connected and node == conn.node and server == conn.server,
+          do: conn[:info_ref]
+        ),
       connections: listed(conn.kube_clusters),
       kube_target:
         if(status == :connected,
@@ -978,11 +999,27 @@ defmodule BeamdashWeb.Connection do
        else: socket
   end
 
-  defp refresh(%{assigns: %{conn: %{status: :connected} = conn}} = socket) do
-    case Target.node_info(conn.server) do
-      {:ok, info} -> update(socket, info: info)
-      {:error, _} -> socket
-    end
+  # A port-forward can take longer than the refresh interval. Never make the
+  # LiveView wait behind a node read or queue more than one read for this bar.
+  defp refresh(%{assigns: %{conn: %{info_ref: ref}}} = socket) when is_reference(ref), do: socket
+
+  defp refresh(%{assigns: %{conn: %{status: :connected, server: server}}} = socket) do
+    owner = self()
+    ref = make_ref()
+
+    {:ok, _} =
+      Task.start(fn ->
+        result =
+          try do
+            Target.node_info(server)
+          catch
+            :exit, _ -> {:error, :not_connected}
+          end
+
+        send(owner, {:beamdash_conn_info, ref, result})
+      end)
+
+    update(socket, info_ref: ref)
   end
 
   defp refresh(%{assigns: %{conn: %{status: :disconnected} = conn}} = socket),
@@ -1229,7 +1266,7 @@ defmodule BeamdashWeb.Connection do
            selected_node: Atom.to_string(info.node)
          )
          |> resolve()
-         |> refresh()
+         |> update(info: info)
          |> to_system(info.node)}
 
       {:error, reason} ->
