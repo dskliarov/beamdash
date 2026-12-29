@@ -645,6 +645,24 @@ const Highlight = {
   },
 };
 
+// The notebook's source editor paints with the same library, so it asks for it
+// too and repaints once it has arrived.
+const SourceEditor = {
+  ...globalThis.BeamSourceEditor,
+  mounted() {
+    globalThis.BeamSourceEditor.mounted.call(this);
+    loadHighlight()
+      .then(() => {
+        if (!this.dead) this.paint();
+      })
+      .catch((error) => console.error(error));
+  },
+  destroyed() {
+    this.dead = true;
+    globalThis.BeamSourceEditor.destroyed.call(this);
+  },
+};
+
 // Capture each Memory patch, including partial updates, and restore after LiveView's focus handling.
 const MemoryScroll = {
   onPatchStart(target) {
@@ -665,7 +683,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {
   params: { _csrf_token: csrfToken },
   dom: { onPatchStart: target => MemoryScroll.onPatchStart(target), onPatchEnd: () => MemoryScroll.onPatchEnd() },
-  hooks: { ColumnResize, LogsScroll: globalThis.BeamLogsScroll, KinoChart: globalThis.BeamKinoChart, Resizer, PersistSize, PersistExplorer, DockSpacer, NavOverflow, NamespaceCombobox, FormCombobox, RunDialog, LogExport, Highlight, SourceEditor: globalThis.BeamSourceEditor, ConsoleCompletion: globalThis.BeamConsoleCompletion, ReplConsole: globalThis.BeamReplConsole, NotebookFiles: globalThis.BeamNotebookFiles, CodeMirrorEditor: globalThis.BeamModuleEditor },
+  hooks: { ColumnResize, LogsScroll: globalThis.BeamLogsScroll, KinoChart: globalThis.BeamKinoChart, Resizer, PersistSize, PersistExplorer, DockSpacer, NavOverflow, NamespaceCombobox, FormCombobox, RunDialog, LogExport, Highlight, SourceEditor, ConsoleCompletion: globalThis.BeamConsoleCompletion, ReplConsole: globalThis.BeamReplConsole, NotebookFiles: globalThis.BeamNotebookFiles, CodeMirrorEditor: globalThis.BeamModuleEditor },
 });
 liveSocket.connect();
 window.liveSocket = liveSocket;

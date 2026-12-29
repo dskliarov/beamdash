@@ -1,10 +1,11 @@
 import { test, expect } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 
 // Connected System page at desktop and mobile widths. Needs the fixture node
 // running (see e2e/connected.spec.ts). Saves screenshots and a list of controls
 // under 44px to test-results/system/.
-const NODE = process.env.FIXTURE_NODE ?? "beamdash_fixture@SDSA005019";
+const NODE = process.env.FIXTURE_NODE ?? `beamdash_fixture@${hostname().split(".")[0]}`;
 const COOKIE = process.env.FIXTURE_COOKIE ?? "beamdash_test_cookie";
 
 for (const [label, width] of [["desktop", 1280], ["mobile", 375]] as const) {

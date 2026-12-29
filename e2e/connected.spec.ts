@@ -1,10 +1,11 @@
 import { test, expect } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 
 // Connects to a standalone fixture node that must already be running (started
 // by hand with `elixir --sname beamdash_fixture --cookie beamdash_test_cookie`),
 // then records which side-stripe rows are present and their computed box-shadow.
-const NODE = process.env.FIXTURE_NODE ?? "beamdash_fixture@SDSA005019";
+const NODE = process.env.FIXTURE_NODE ?? `beamdash_fixture@${hostname().split(".")[0]}`;
 const COOKIE = process.env.FIXTURE_COOKIE ?? "beamdash_test_cookie";
 
 const PAGES = ["/", "/load", "/apps", "/memory", "/logs"];

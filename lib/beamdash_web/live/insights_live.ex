@@ -230,7 +230,7 @@ defmodule BeamdashWeb.InsightsLive do
                 "#{length(@anomaly.findings)} found · last #{s} s of #{@anomaly.tracked} busiest processes" <>
                   if(@anomaly.checked_at,
                     do:
-                      " · checked #{Beamdash.Clock.clock(@anomaly.checked_at, @timezone)} {Beamdash.Clock.label(@timezone)}",
+                      " · checked #{Beamdash.Clock.clock(@anomaly.checked_at, @timezone)} #{Beamdash.Clock.label(@timezone)}",
                     else: ""
                   )
 

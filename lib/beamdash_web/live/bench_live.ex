@@ -12,7 +12,7 @@ defmodule BeamdashWeb.BenchLive do
   """
   use Phoenix.LiveView
 
-  alias Beamdash.{Bench, Connections, ModuleCache, Store, Target}
+  alias Beamdash.{Bench, Connections, ModuleCache, Settings, Store, Target}
   alias Beamdash.Bench.Curl
   alias BeamdashWeb.FunctionList
   alias Phoenix.LiveView.JS
@@ -28,10 +28,16 @@ defmodule BeamdashWeb.BenchLive do
     server = session["server"]
     %{status: status, node: node} = Target.status(server)
 
-    if connected?(socket), do: Target.subscribe(server)
+    # A nested view: the router's on_mount hooks do not run here, so the time zone
+    # is read and followed by this view itself.
+    if connected?(socket) do
+      Target.subscribe(server)
+      Phoenix.PubSub.subscribe(Beamdash.PubSub, "settings")
+    end
 
     socket =
       assign(socket,
+        timezone: Settings.timezone(),
         server: server,
         status: status,
         node: node,
@@ -477,6 +483,13 @@ defmodule BeamdashWeb.BenchLive do
 
   def handle_info({:DOWN, _mon, :process, _pid, _reason}, socket), do: {:noreply, socket}
 
+  # The scenario rows are a stream, so they are loaded again to show the new zone.
+  def handle_info({:beamdash_timezone, zone}, socket),
+    do: {:noreply, socket |> assign(timezone: zone) |> load_scenarios()}
+
+  # the other messages of the "settings" topic
+  def handle_info(_message, socket), do: {:noreply, socket}
+
   defp finish(socket),
     do: assign(socket, running: false, progress: nil, run_ref: nil, run_mon: nil)
 
@@ -581,9 +594,6 @@ defmodule BeamdashWeb.BenchLive do
 
   # The list is a stream, so the page keeps no copy of it. Only the ids are kept, to check
   # that an id a client sends is one the page listed.
-  # Called by BeamdashWeb.Syntax when the time zone changes: the rows show dates.
-  def timezone_changed(socket), do: load_scenarios(socket)
-
   defp load_scenarios(socket) do
     list = if connected?(socket), do: recent_scenarios(), else: []
 

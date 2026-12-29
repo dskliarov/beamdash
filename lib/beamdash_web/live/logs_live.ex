@@ -301,8 +301,7 @@ defmodule BeamdashWeb.LogsLive do
               {:ids, "crashes of #{node.name}", MapSet.new(node.entry_ids)}
 
             _ ->
-              {:window,
-               "crashes #{clock(incident.from, socket.assigns.timezone)}–#{clock(incident.to, socket.assigns.timezone)}",
+              {:window, window_label(incident.from, incident.to, socket.assigns.timezone),
                DateTime.add(incident.from, -@around_us, :microsecond),
                DateTime.add(incident.to, @around_us, :microsecond)}
           end
@@ -1028,7 +1027,23 @@ defmodule BeamdashWeb.LogsLive do
   end
 
   # Called by BeamdashWeb.Syntax when the time zone changes: the rows show times.
-  def timezone_changed(socket), do: reset_rows(socket)
+  def timezone_changed(socket), do: socket |> relabel_window() |> reset_rows()
+
+  # The crash window's chip names its times, so it is written again for the new zone.
+  defp relabel_window(%{assigns: %{scope: {:window, _, from, to}, timezone: zone}} = socket) do
+    label =
+      window_label(
+        DateTime.add(from, @around_us, :microsecond),
+        DateTime.add(to, -@around_us, :microsecond),
+        zone
+      )
+
+    assign(socket, scope: {:window, label, from, to})
+  end
+
+  defp relabel_window(socket), do: socket
+
+  defp window_label(from, to, zone), do: "crashes #{clock(from, zone)}–#{clock(to, zone)}"
 
   # Rebuilds the stream from the current view's entries.
   defp reset_rows(socket) do
