@@ -138,7 +138,6 @@ defmodule BeamdashWeb.LogsLive do
 
     if connected?(socket) do
       :ok = Target.subscribe(target)
-      :ok = Connections.subscribe()
       {:ok, socket |> refresh_sources() |> load_live() |> reset_rows()}
     else
       {:ok, socket}
@@ -753,11 +752,6 @@ defmodule BeamdashWeb.LogsLive do
   def handle_info({:beamdash_target, {:disconnected, _}}, socket),
     do: {:noreply, assign(socket, status: :disconnected, app_levels: nil, app_level_note: nil)}
 
-  def handle_info({:beamdash_connections, :changed}, socket) do
-    socket = socket |> refresh_sources() |> load_live()
-    {:noreply, if(socket.assigns.view == :live, do: reset_rows(socket), else: socket)}
-  end
-
   def handle_info(:rebuild_tree, socket),
     do: {:noreply, socket |> assign(tree_timer: nil) |> refresh_tree()}
 
@@ -1033,6 +1027,20 @@ defmodule BeamdashWeb.LogsLive do
     |> assign(view: :live, previous: nil, previous_loading?: false, previous_error: nil)
     |> assign(open: MapSet.new())
     |> reset_rows()
+  end
+
+  # Called by BeamdashWeb.Connection when a connection is added or removed: the
+  # page merges the lines of every connected node.
+  # A paused page only follows the new sources: Resume reads their lines.
+  def connections_changed(socket) do
+    socket = refresh_sources(socket)
+
+    if socket.assigns.paused? do
+      socket
+    else
+      socket = load_live(socket)
+      if socket.assigns.view == :live, do: reset_rows(socket), else: socket
+    end
   end
 
   # Called by BeamdashWeb.Syntax when the time zone changes: the rows show times.

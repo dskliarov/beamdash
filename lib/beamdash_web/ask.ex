@@ -95,7 +95,16 @@ defmodule BeamdashWeb.Ask do
   end
 
   defp modules_within(ms) do
-    task = Task.async(fn -> ModuleCache.modules() end)
+    # The task is linked, so an exit inside it would end the caller before it
+    # could answer: it is caught in the task.
+    task =
+      Task.async(fn ->
+        try do
+          ModuleCache.modules()
+        catch
+          :exit, _ -> :unavailable
+        end
+      end)
 
     case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
       {:ok, result} -> result

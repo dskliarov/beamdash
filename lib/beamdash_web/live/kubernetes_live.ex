@@ -34,8 +34,11 @@ defmodule BeamdashWeb.KubernetesLive do
     {:noreply, socket |> assign(now: DateTime.utc_now()) |> refresh()}
   end
 
-  def handle_info({:beamdash_target, _}, socket), do: {:noreply, refresh(socket)}
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # Called by BeamdashWeb.Connection when a connection is added or removed,
+  # after `@conn` lists the new set.
+  def connections_changed(socket), do: refresh(socket)
 
   @impl true
   def handle_async({:kube, server}, result, socket) do

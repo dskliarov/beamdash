@@ -99,6 +99,14 @@ defmodule Beamdash.KubernetesLiveTest do
              KubernetesLive.handle_info({:beamdash_target, {:disconnected, :nodedown}}, socket)
   end
 
+  test "a change of connections is shown without waiting for the tick", ctx do
+    socket = mount([], ctx.first)
+    conn = %{socket.assigns.conn | connections: [entry(ctx.first, ctx.node)]}
+    socket = Phoenix.Component.assign(socket, :conn, conn)
+
+    assert KubernetesLive.connections_changed(socket).assigns.picked == ctx.first
+  end
+
   test "a kubectl connection shows its pod, containers, images and events", ctx do
     source =
       {:kubectl, %{kubeconfig: nil, namespace: "prod", pod: "my-pod", container: "app"}}

@@ -572,10 +572,11 @@ defmodule BeamdashWeb.Connection do
 
   # The bar hears every connection (see subscribe_all/0), so these events do
   # not say which connection they are about. The bar is worked out again from
-  # the connections.
+  # the connections. They are the bar's alone, so they stop here: pages have no
+  # clause for them.
   def handle_info({:beamdash_target_event, {:connected, _node}}, socket) do
     socket = socket |> resolve() |> update(error: nil)
-    {:cont, refresh(socket)}
+    {:halt, refresh(socket)}
   end
 
   def handle_info({:beamdash_target_event, {:disconnected, reason}}, socket) do
@@ -589,12 +590,20 @@ defmodule BeamdashWeb.Connection do
         do: socket,
         else: to_root(socket)
 
-    {:cont, socket}
+    {:halt, socket}
   end
 
+  # A page that shows every connection can define `connections_changed/1`.
   def handle_info({:beamdash_connections, :changed}, socket) do
     subscribe_all()
-    {:halt, resolve(socket)}
+    socket = resolve(socket)
+
+    socket =
+      if function_exported?(socket.view, :connections_changed, 1),
+        do: socket.view.connections_changed(socket),
+        else: socket
+
+    {:halt, socket}
   end
 
   # Broadcast on the "settings" topic, which `BeamdashWeb.Syntax` (mounted

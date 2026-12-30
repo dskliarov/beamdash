@@ -54,8 +54,8 @@ defmodule BeamdashWeb.SystemLive do
     {:noreply, load(socket)}
   end
 
-  # The events of every connection arrive here (the bar subscribes to them all) and
-  # do not say which one they are about, so the selected one's status is read.
+  # The page hears the connection it was mounted on, which may no longer be the
+  # selected one, so the selected one's status is read.
   def handle_info({:beamdash_target, _event}, socket) do
     case Target.status(socket.assigns.conn.server) do
       %{status: :connected, node: node} ->

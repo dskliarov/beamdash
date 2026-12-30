@@ -120,6 +120,29 @@ defmodule Beamdash.LogsLiveTest do
     |> Enum.map(fn [_, body] -> String.replace(body, ~r/<[^>]+>/, "") end)
   end
 
+  test "a change of connections reaches the page through the bar's hook", ctx do
+    {_, socket} = ctx |> mount() |> render()
+
+    assert {:halt, socket} =
+             BeamdashWeb.Connection.handle_info(
+               {:beamdash_connections, :changed},
+               %{socket | view: LogsLive}
+             )
+
+    # the rows are sent again, which only the page's own reload does
+    {html, _} = render(socket)
+    assert messages(html) == ["boom", "cache miss for key user:5", "hello"]
+  end
+
+  test "a change of connections does not reload a paused page", ctx do
+    {_, socket} = ctx |> mount() |> render()
+    socket = event(socket, "pause")
+
+    {html, _} = socket |> LogsLive.connections_changed() |> render()
+
+    assert messages(html) == []
+  end
+
   test "rows oldest first, repeats grouped, with counts", ctx do
     {html, _} = ctx |> mount() |> render()
 
