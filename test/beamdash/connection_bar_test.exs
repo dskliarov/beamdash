@@ -616,13 +616,15 @@ defmodule Beamdash.ConnectionBarTest do
 
     :ok = Target.disconnect()
 
-    assert {:cont, s2} = Connection.handle_info({:beamdash_target, {:disconnected, :user}}, s)
+    assert {:cont, s2} =
+             Connection.handle_info({:beamdash_target_event, {:disconnected, :user}}, s)
+
     assert s2.assigns.conn.status == :disconnected
     assert s2.redirected == {:live, :redirect, %{kind: :push, to: "/"}}
     assert s2.assigns.conn.error == nil
 
     assert {:cont, s3} =
-             Connection.handle_info({:beamdash_target, {:disconnected, :nodedown}}, s)
+             Connection.handle_info({:beamdash_target_event, {:disconnected, :nodedown}}, s)
 
     assert bar(s3) =~ "Lost the connection to #{node}"
     assert s3.redirected == {:live, :redirect, %{kind: :push, to: "/"}}
@@ -632,14 +634,14 @@ defmodule Beamdash.ConnectionBarTest do
     root = %{socket() | view: BeamdashWeb.SystemLive}
 
     assert {:cont, root} =
-             Connection.handle_info({:beamdash_target, {:disconnected, :user}}, root)
+             Connection.handle_info({:beamdash_target_event, {:disconnected, :user}}, root)
 
     assert root.redirected == nil
 
     other = %{socket() | view: BeamdashWeb.MemoryLive}
 
     assert {:cont, other} =
-             Connection.handle_info({:beamdash_target, {:disconnected, :reconnect}}, other)
+             Connection.handle_info({:beamdash_target_event, {:disconnected, :reconnect}}, other)
 
     assert other.redirected == nil
   end

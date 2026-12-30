@@ -6,9 +6,10 @@ defmodule BeamdashWeb.Connection do
   and cookie to offer in the form and a connection error. It handles the bar's `connect`
   and `disconnect` events on any tab.
 
-  Connection events still reach the page: the hook updates `@conn` and
-  lets `{:beamdash_target, _}` messages continue to the page's own
-  `handle_info/2`.
+  The page gets only its own connection's events, as `{:beamdash_target, _}`
+  messages, through its own `Beamdash.Target.subscribe/1`. The hook hears
+  every connection as `{:beamdash_target_event, _}` (`Target.subscribe_events/1`)
+  and updates `@conn` from them.
 
   `@conn.plugins` holds the active plugins (`Beamdash.Plugins.active/1`)
   for the nav's Plugins menu, updated on `{:beamdash_plugins, :changed}`.
@@ -569,14 +570,15 @@ defmodule BeamdashWeb.Connection do
     {:halt, socket |> leave_if_all_lost() |> refresh()}
   end
 
-  # The event does not say which connection it is about, so the bar is
-  # worked out again from the connections.
-  def handle_info({:beamdash_target, {:connected, _node}}, socket) do
+  # The bar hears every connection (see subscribe_all/0), so these events do
+  # not say which connection they are about. The bar is worked out again from
+  # the connections.
+  def handle_info({:beamdash_target_event, {:connected, _node}}, socket) do
     socket = socket |> resolve() |> update(error: nil)
     {:cont, refresh(socket)}
   end
 
-  def handle_info({:beamdash_target, {:disconnected, reason}}, socket) do
+  def handle_info({:beamdash_target_event, {:disconnected, reason}}, socket) do
     lost = socket.assigns.conn.node
     error = if reason == :nodedown, do: "Lost the connection to #{lost}."
     Connections.prune()
@@ -950,7 +952,9 @@ defmodule BeamdashWeb.Connection do
   defp disconnect_server(socket, _params), do: socket.assigns.conn.server
 
   defp subscribe_all do
-    Enum.each(Connections.list(), fn %{server: server} -> :ok = Target.subscribe(server) end)
+    Enum.each(Connections.list(), fn %{server: server} ->
+      :ok = Target.subscribe_events(server)
+    end)
   end
 
   # [] when the registry isn't there (it never breaks the bar)

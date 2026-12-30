@@ -153,6 +153,27 @@ defmodule Beamdash.TargetTest do
     assert {:error, _} = Task.await(caller, 10_000)
   end
 
+  test "a page hears only its own connection; event subscribers hear every one", ctx do
+    other =
+      start_supervised!(
+        Supervisor.child_spec({Target, name: :"target_#{System.unique_integer([:positive])}"},
+          id: :other_target
+        )
+      )
+
+    :ok = Target.subscribe(ctx.server)
+    :ok = Target.subscribe_events(ctx.server)
+    :ok = Target.subscribe_events(other)
+
+    assert {:ok, _} = Target.connect(Atom.to_string(ctx.node), @cookie, other)
+    assert_receive {:beamdash_target_event, {:connected, node}} when node == ctx.node
+    refute_received {:beamdash_target, _}
+
+    assert :ok = Target.disconnect(other)
+    assert_receive {:beamdash_target_event, {:disconnected, _}}, 5_000
+    refute_received {:beamdash_target, {:disconnected, _}}
+  end
+
   test "subscribers hear when the target goes down", ctx do
     :ok = Target.subscribe(ctx.server)
     assert {:ok, _} = Target.connect(Atom.to_string(ctx.node), @cookie, ctx.server)
