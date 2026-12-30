@@ -24,6 +24,18 @@ defmodule BeamdashWeb.SystemLive do
     end
   end
 
+  # Saved links from when Processes was at `/` keep working.
+  @impl true
+  def handle_params(params, _uri, socket) do
+    # a nested value (`?q[a]=b`) cannot be encoded again, so only text is passed on
+    case for {key, value} <- Map.take(params, ~w(pid q sort triage)),
+             is_binary(value),
+             do: {key, value} do
+      [] -> {:noreply, socket}
+      query -> {:noreply, push_navigate(socket, to: "/processes?" <> URI.encode_query(query))}
+    end
+  end
+
   defp load(%{assigns: %{status: :connected}} = socket) do
     case Target.system_info(socket.assigns.conn.server) do
       {:ok, info} -> assign(socket, info: info, at: DateTime.utc_now(), error: nil)

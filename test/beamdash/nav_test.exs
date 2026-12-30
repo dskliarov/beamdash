@@ -93,6 +93,14 @@ defmodule Beamdash.NavTest do
     refute h =~ ~s(class="tab active")
   end
 
+  test "a link from when Processes was at the root goes to /processes" do
+    conn =
+      %{Phoenix.ConnTest.build_conn() | host: "localhost"}
+      |> Phoenix.ConnTest.dispatch(BeamdashWeb.Endpoint, :get, "/?pid=%3C0.85.0%3E")
+
+    assert Phoenix.ConnTest.redirected_to(conn) == "/processes?pid=%3C0.85.0%3E"
+  end
+
   test "no Plugins menu without active plugins" do
     refute html(:load) =~ "tabs-plugins"
     refute html(:load, []) =~ "tabs-plugins"

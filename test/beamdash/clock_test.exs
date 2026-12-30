@@ -7,9 +7,11 @@ defmodule Beamdash.ClockTest do
 
   setup do
     on_exit(fn ->
-      Settings.reset_timezone()
+      # the config comes back first: the reset caches the computer's zone as
+      # read at that moment, and later tests expect UTC
       System.delete_env("TZ")
       Application.put_env(:beamdash, :system_timezone, "Etc/UTC")
+      Settings.reset_timezone()
     end)
 
     :ok
