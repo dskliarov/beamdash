@@ -606,6 +606,42 @@ defmodule Beamdash.PluginApiTest do
       assert socket.assigns.syntax == :erlang
     end
 
+    test "timezone_changed/1 runs after the zone changes, to rebuild stream rows" do
+      mod = unique(ZonePage)
+
+      source = """
+      defmodule #{inspect(mod)} do
+        use Beamdash.Plugin.Page
+
+        @impl true
+        def timezone_changed(socket),
+          do: Phoenix.Component.assign(socket, :rebuilt_for, socket.assigns.timezone)
+
+        def render(assigns), do: ~H[<p>zone</p>]
+      end
+      """
+
+      try do
+        {_, stderr} = with_io(:stderr, fn -> Code.compile_string(source) end)
+        assert stderr == ""
+
+        socket =
+          mount(mod, %{
+            "plugin_app" => :hello_plugin,
+            "plugin_module" => HelloPlugin,
+            "target" => start_target()
+          })
+
+        {:noreply, socket} = mod.handle_info({:beamdash_timezone, "Europe/Berlin"}, socket)
+        assert socket.assigns.timezone == "Europe/Berlin"
+        assert socket.assigns.rebuilt_for == "Europe/Berlin"
+      after
+        :code.purge(mod)
+        :code.delete(mod)
+        :code.purge(mod)
+      end
+    end
+
     test "a page without callbacks: defaults for everything" do
       mod = unique(BarePage)
 

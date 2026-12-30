@@ -1,9 +1,21 @@
 import { test } from "@playwright/test";
+import { execSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 
 // Measures each route's shell: navigation timing, transferred JS/CSS bytes, DOM
 // size. No node is connected, so this measures the page shell, not connected
 // content. Writes test-results/perf/<label>-<project>.json for before/after comparison.
+// Skipped while a fixture node is up: the connected specs share this server, so
+// the shells would be measured with a connection open.
+function fixtureUp() {
+  if (process.env.FIXTURE_NODE) return true;
+  try {
+    return execSync("epmd -names", { stdio: ["ignore", "pipe", "ignore"] }).toString().includes("name beamdash_fixture at ");
+  } catch {
+    return false;
+  }
+}
+
 const LABEL = process.env.PERF_LABEL ?? "run";
 const ROUTES = [
   "/",
@@ -30,6 +42,7 @@ const ROUTES = [
 
 test("measure route shells", async ({ browser }, testInfo) => {
   test.setTimeout(600_000);
+  test.skip(fixtureUp(), "a fixture node is connected; the shells would not be disconnected");
   const results: Record<string, unknown> = {};
 
   for (const route of ROUTES) {

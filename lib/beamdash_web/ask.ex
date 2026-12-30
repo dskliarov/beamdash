@@ -81,12 +81,25 @@ defmodule BeamdashWeb.Ask do
   def handle_info({:beamdash_ask, _ref, _result}, socket), do: {:halt, socket}
   def handle_info(_message, socket), do: {:cont, socket}
 
+  # The module list is fetched on first use, which can take a while over a slow
+  # port-forward. Past this wait the question goes ahead without the module hint.
+  @module_wait_ms 3_000
+
   defp loaded_module(server, q) do
     with %{status: :connected} <- Target.status(server),
-         {:ok, mods} <- ModuleCache.modules() do
+         {:ok, mods} <- modules_within(@module_wait_ms) do
       AskAdvisor.module_in(q, Enum.map(mods, &elem(&1, 0)))
     else
       _ -> nil
+    end
+  end
+
+  defp modules_within(ms) do
+    task = Task.async(fn -> ModuleCache.modules() end)
+
+    case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      _ -> :timeout
     end
   end
 end
