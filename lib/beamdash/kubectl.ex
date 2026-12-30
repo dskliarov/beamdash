@@ -552,19 +552,33 @@ defmodule Beamdash.Kubectl do
              open_forward
            ) do
         {:ok, {dist_local, dist_forward}} ->
-          :ok = Beamdash.EpmdRoutes.put(node, {127, 0, 0, 1}, dist_local)
+          # refused, like a Docker one, while another live connection has this name
+          claim =
+            Beamdash.EpmdRoutes.claim(node, {127, 0, 0, 1}, dist_local, fn current, live? ->
+              if current == nil or not live?,
+                do: :ok,
+                else: {:error, {:node_name_in_use, node}}
+            end)
 
-          {:ok,
-           %{
-             node: node,
-             cookie: cookie,
-             tunnel: %Tunnel{
-               epmd_port: epmd_forward,
-               dist_port: dist_forward,
-               node: node,
-               dist_local: dist_local
-             }
-           }}
+          case claim do
+            :ok ->
+              {:ok,
+               %{
+                 node: node,
+                 cookie: cookie,
+                 tunnel: %Tunnel{
+                   epmd_port: epmd_forward,
+                   dist_port: dist_forward,
+                   node: node,
+                   dist_local: dist_local
+                 }
+               }}
+
+            {:error, _} = error ->
+              close_port_forward(dist_forward)
+              close_port_forward(epmd_forward)
+              error
+          end
 
         {:error, _} = error ->
           close_port_forward(epmd_forward)

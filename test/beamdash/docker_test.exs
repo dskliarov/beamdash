@@ -238,6 +238,28 @@ defmodule Beamdash.DockerTest do
       assert EpmdRoutes.get(node) == {{127, 0, 0, 1}, 45_700}
     end
 
+    test "a node connected some other way, with no route, is the existing connection" do
+      {peer, node} = Fixture.start_peer()
+      on_exit(fn -> Fixture.stop_peer(peer) end)
+      true = Node.set_cookie(node, String.to_atom(Fixture.cookie()))
+      true = Node.connect(node)
+      [short, _host] = node |> Atom.to_string() |> String.split("@", parts: 2)
+      epmd = fake_epmd([{short, 45_700}])
+      beam = "/app/erts/bin/beam.smp -- -setcookie local-cookie -name #{node}"
+
+      exec = fn
+        ["top", "pace-keeper-1" | _] -> top([beam])
+        ["inspect", "--type", "container", "pace-keeper-1"] -> inspect_json()
+      end
+
+      assert EpmdRoutes.get(node) == nil
+
+      assert {:error, {:already_connected, ^node}} =
+               Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd)
+
+      assert EpmdRoutes.get(node) == nil
+    end
+
     test "refuses a container whose node name another connection uses, keeping its route" do
       node = :"pace_keeper@pace-keeper-1.pace-keeper.local"
       on_exit(fn -> EpmdRoutes.delete(node) end)
@@ -248,13 +270,37 @@ defmodule Beamdash.DockerTest do
         ["inspect", "--type", "container", "pace-keeper-1"] -> inspect_json()
       end
 
-      # another container (or pod) already routed under this name
-      :ok = EpmdRoutes.put(node, {10, 9, 9, 9}, 45_696)
+      # another container (or pod) already routed under this name, from a live
+      # connect (this test process stands in for it)
+      :ok = EpmdRoutes.claim(node, {10, 9, 9, 9}, 45_696, fn _, _ -> :ok end)
 
       assert {:error, {:node_name_in_use, ^node}} =
                Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd)
 
       assert EpmdRoutes.get(node) == {{10, 9, 9, 9}, 45_696}
+    end
+
+    test "a route left by a connect that died does not block the node name" do
+      node = :"pace_keeper@pace-keeper-1.pace-keeper.local"
+      on_exit(fn -> EpmdRoutes.delete(node) end)
+      epmd = fake_epmd([{"pace_keeper", 45_695}])
+
+      exec = fn
+        ["top", "pace-keeper-1" | _] -> top([@release_beam])
+        ["inspect", "--type", "container", "pace-keeper-1"] -> inspect_json()
+      end
+
+      # a connect that claimed the name and was killed before it connected
+      owner =
+        spawn(fn ->
+          :ok = EpmdRoutes.claim(node, {10, 9, 9, 9}, 45_696, fn _, _ -> :ok end)
+        end)
+
+      ref = Process.monitor(owner)
+      assert_receive {:DOWN, ^ref, _, _, _}
+
+      assert {:ok, %{node: ^node, route: %Docker.Route{address: {127, 0, 0, 1}}}} =
+               Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd)
     end
 
     test "closing a connection leaves a newer route to the same node alone" do

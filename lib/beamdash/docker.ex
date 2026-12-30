@@ -210,14 +210,19 @@ defmodule Beamdash.Docker do
   # again is `:already_connected`, so the existing connection is selected.
   defp reserve(node, address, port) do
     result =
-      EpmdRoutes.claim(node, address, port, fn current ->
+      EpmdRoutes.claim(node, address, port, fn current, live? ->
         connected? = node in Node.list(:connected)
 
         cond do
-          connected? and current == {address, port} -> {:error, {:already_connected, node}}
+          # a node of this name is up: the same container (or one with no
+          # route, connected some other way) is the existing connection
+          connected? and current in [nil, {address, port}] -> {:error, {:already_connected, node}}
           connected? -> {:error, {:node_name_in_use, node}}
           current in [nil, {address, port}] -> :ok
-          true -> {:error, {:node_name_in_use, node}}
+          # a route another connect is still making: the name is taken
+          live? -> {:error, {:node_name_in_use, node}}
+          # a route left by a connect that died before it connected
+          true -> :ok
         end
       end)
 
@@ -336,11 +341,14 @@ defmodule Beamdash.Docker do
        else: {:error, :beam_not_distributed}
   end
 
-  defp to_cookie(cookie) do
-    if String.length(cookie) <= @max_node_name and not String.match?(cookie, ~r/\s/),
-      do: String.to_atom(cookie),
-      else: nil
+  defp to_cookie(cookie) when is_binary(cookie) do
+    if cookie != "" and String.length(cookie) <= @max_node_name and
+         not String.match?(cookie, ~r/\s/),
+       do: String.to_atom(cookie),
+       else: nil
   end
+
+  defp to_cookie(_), do: nil
 
   defp hostname(container, exec) do
     with {:ok, info} <- inspect_container(container, exec), do: {:ok, info_hostname(info)}
@@ -379,7 +387,7 @@ defmodule Beamdash.Docker do
     case exec.(["exec", container, "cat", Path.join(home, ".erlang.cookie")]) do
       {output, 0} ->
         # warnings may precede the cookie on the merged output: it is the last line
-        output |> String.split("\n", trim: true) |> List.last() |> to_cookie()
+        output |> String.split("\n", trim: true) |> List.last("") |> String.trim() |> to_cookie()
 
       _ ->
         nil

@@ -42,20 +42,41 @@ defmodule Beamdash.EpmdRoutes do
   the check and the write run under a lock, so two connections to nodes with
   one name can't both pass the check.
   """
-  @spec claim(node(), :inet.ip_address(), :inet.port_number(), (term() -> :ok | {:error, term()})) ::
-          :ok | {:error, term()}
+  @spec claim(
+          node(),
+          :inet.ip_address(),
+          :inet.port_number(),
+          (term(), boolean() -> :ok | {:error, term()})
+        ) :: :ok | {:error, term()}
   def claim(node, address, port, check) when is_atom(node) do
     :global.trans(
       {{__MODULE__, node}, self()},
       fn ->
-        case check.(get(node)) do
-          :ok -> put(node, address, port)
-          {:error, _} = error -> error
+        case check.(get(node), owner_alive?(node)) do
+          :ok ->
+            :ok = put(node, address, port)
+            :persistent_term.put(owner_key(node), self())
+            :ok
+
+          {:error, _} = error ->
+            error
         end
       end,
       [node()]
     )
   end
+
+  # The process that made the route, while it is in use: a connect task that
+  # was killed before it connected leaves its route, and that must not block
+  # the node's name for good.
+  defp owner_alive?(node) do
+    case :persistent_term.get(owner_key(node), nil) do
+      pid when is_pid(pid) -> Process.alive?(pid)
+      _ -> false
+    end
+  end
+
+  defp owner_key(node), do: {__MODULE__, :owner, node}
 
   @doc "Forgets the route for `node`. `nil` (no route was made) is ignored."
   @spec delete(node() | nil) :: :ok
@@ -63,6 +84,7 @@ defmodule Beamdash.EpmdRoutes do
 
   def delete(node) when is_atom(node) do
     :persistent_term.erase(key(node))
+    :persistent_term.erase(owner_key(node))
     :ok
   end
 
@@ -76,7 +98,11 @@ defmodule Beamdash.EpmdRoutes do
   def delete(nil, _route), do: :ok
 
   def delete(node, route) when is_atom(node) do
-    if get(node) == route, do: :persistent_term.erase(key(node))
+    if get(node) == route do
+      :persistent_term.erase(key(node))
+      :persistent_term.erase(owner_key(node))
+    end
+
     :ok
   end
 
