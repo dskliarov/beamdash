@@ -127,6 +127,8 @@ defmodule Beamdash.Settings do
 
   defp zone_from_env do
     case System.get_env("TZ") do
+      # POSIX: set but empty means UTC
+      "" -> "Etc/UTC"
       # `:/usr/share/zoneinfo/Europe/Paris`, the same without `:`, or `Europe/Paris`
       ":" <> path -> zone_from_path(path) || path
       zone when is_binary(zone) -> zone_from_path(zone) || zone

@@ -54,11 +54,17 @@ defmodule BeamdashWeb.SystemLive do
     {:noreply, load(socket)}
   end
 
-  def handle_info({:beamdash_target, {:connected, node}}, socket),
-    do: {:noreply, socket |> assign(status: :connected, node: node) |> load()}
+  # The events of every connection arrive here (the bar subscribes to them all) and
+  # do not say which one they are about, so the selected one's status is read.
+  def handle_info({:beamdash_target, _event}, socket) do
+    case Target.status(socket.assigns.conn.server) do
+      %{status: :connected, node: node} ->
+        {:noreply, socket |> assign(status: :connected, node: node) |> load()}
 
-  def handle_info({:beamdash_target, {:disconnected, _}}, socket),
-    do: {:noreply, assign(socket, status: :disconnected, info: nil, at: nil)}
+      _ ->
+        {:noreply, assign(socket, status: :disconnected, info: nil, at: nil)}
+    end
+  end
 
   def handle_info(_message, socket), do: {:noreply, socket}
 

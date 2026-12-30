@@ -32,6 +32,24 @@ defmodule Beamdash.SystemTest do
     assert info.uptime_ms > 0 and info.io_input >= 0 and info.run_queue >= 0
   end
 
+  test "another connection's disconnect leaves the selected one's page alone", ctx do
+    socket =
+      %Phoenix.LiveView.Socket{
+        private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
+      }
+      |> Beamdash.Test.Fixture.with_conn()
+
+    socket = Phoenix.Component.assign(socket, :conn, %{socket.assigns.conn | server: ctx.target})
+    {:ok, socket} = SystemLive.mount(%{}, %{}, socket)
+
+    {:noreply, socket} =
+      SystemLive.handle_info({:beamdash_target, {:disconnected, :user}}, socket)
+
+    assert socket.assigns.status == :connected
+    assert socket.assigns.node == ctx.node
+    assert socket.assigns.info
+  end
+
   test "the page shows Observer's five panels with its labels", %{target: target} do
     {:ok, info} = Target.system_info(target)
 

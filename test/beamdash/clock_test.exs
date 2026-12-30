@@ -101,6 +101,9 @@ defmodule Beamdash.ClockTest do
     System.put_env("TZ", ":Europe/Paris")
     assert Settings.system_timezone() == "Europe/Paris"
 
+    System.put_env("TZ", "")
+    assert Settings.system_timezone() == "Etc/UTC"
+
     System.put_env("TZ", "Not/AZone")
     assert is_binary(Settings.system_timezone())
     refute Settings.system_timezone() == "Not/AZone"

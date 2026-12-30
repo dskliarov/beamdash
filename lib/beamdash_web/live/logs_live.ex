@@ -769,7 +769,7 @@ defmodule BeamdashWeb.LogsLive do
   # node whose stream is gone keeps the entries the page already has.
   defp load_live(socket) do
     a = socket.assigns
-    ids = Map.new(a.entries, &{{&1.node, &1.logs_id}, &1.id})
+    ids = Map.new(a.entries, &{{&1.node, &1.logs_id}, &1})
 
     fresh =
       a.sources |> Enum.flat_map(&Logs.entries/1) |> Enum.sort_by(&sort_at/1, {:desc, DateTime})
@@ -788,7 +788,7 @@ defmodule BeamdashWeb.LogsLive do
   end
 
   # Page ids are numbered as entries arrive, so a row keeps its id when its
-  # Logs numbering changes; `ids` maps (node, Logs id) to the id already given.
+  # Logs numbering changes; `ids` maps (node, Logs id) to the entry already numbered.
   # `entries` are newest first; ids rise with arrival, so they are given oldest first
   defp number(entries, ids, next_id) do
     {numbered, next} =
@@ -796,8 +796,8 @@ defmodule BeamdashWeb.LogsLive do
       |> Enum.reverse()
       |> Enum.map_reduce(next_id, fn entry, next ->
         case Map.fetch(ids, {entry.node, entry.id}) do
-          {:ok, id} ->
-            {entry |> Map.merge(%{logs_id: entry.id, id: id}) |> Group.with_key(), next}
+          {:ok, old} ->
+            {entry |> Map.merge(%{logs_id: entry.id, id: old.id}) |> keyed(old), next}
 
           :error ->
             {entry |> Map.merge(%{logs_id: entry.id, id: next}) |> Group.with_key(), next + 1}
@@ -806,6 +806,15 @@ defmodule BeamdashWeb.LogsLive do
 
     {Enum.reverse(numbered), next}
   end
+
+  # The grouping key is costly, and a reload mostly reads lines the page already has.
+  defp keyed(
+         %{message: message, level: level, where: where} = entry,
+         %{message: message, level: level, where: where, group_key: key}
+       ),
+       do: Map.put(entry, :group_key, key)
+
+  defp keyed(entry, _old), do: Group.with_key(entry)
 
   defp newest_of(entries) do
     Enum.reduce(entries, %{}, fn e, acc ->

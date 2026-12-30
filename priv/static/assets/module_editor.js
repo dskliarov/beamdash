@@ -50,6 +50,9 @@ globalThis.BeamModuleEditor = {
     if (this.dead) return;
     // The editor starts from the current textarea value, so its revision is now current.
     this.revision = this.el.dataset.revision;
+    // The textarea is usable while CodeMirror loads, and is hidden once it arrives.
+    const typing = globalThis.document?.activeElement === this.input;
+    const caret = this.input.selectionStart;
     this.editor = globalThis.BeamCodeMirror.createEditor(this.host, {
       doc: this.input.value,
       language: this.el.dataset.language,
@@ -68,6 +71,11 @@ globalThis.BeamModuleEditor = {
     });
     this.el.classList.add('is-codemirror');
     this.editor.requestMeasure();
+    // Otherwise the next keys would reach the page's single-letter shortcuts.
+    if (typing) {
+      this.editor.view.dispatch({ selection: { anchor: caret }, scrollIntoView: true });
+      this.editor.view.focus();
+    }
     }).catch((error) => console.error(error));
   },
   beforeUpdate() { this.rememberSize(); },
