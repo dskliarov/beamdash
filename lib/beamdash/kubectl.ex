@@ -753,7 +753,7 @@ defmodule Beamdash.Kubectl do
         if attempts > 0 do
           wait_until_forwarding(port, attempts - 1)
         else
-          Port.close(port)
+          close_port_forward(port)
           {:error, :timeout}
         end
     end

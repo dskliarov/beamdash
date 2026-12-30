@@ -218,7 +218,7 @@ defmodule Beamdash.Docker do
           # a node of this name is up: the same container (or one with no
           # route, connected some other way) is the existing connection
           connected? and owner_kind == :kubectl -> {:error, {:node_name_in_use, node}}
-          connected? and current in [nil, {address, port}] -> {:error, {:already_connected, node}}
+          connected? and current == {address, port} -> {:error, {:already_connected, node}}
           connected? -> {:error, {:node_name_in_use, node}}
           # the same container is already being connected by another connect
           mine? and live? -> {:error, {:already_connecting, node}}

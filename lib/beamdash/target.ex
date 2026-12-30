@@ -349,6 +349,10 @@ defmodule Beamdash.Target do
     start_connect({:docker, container}, nil, from, state)
   end
 
+  def handle_call({:connect_saved_kubectl, _entry}, _from, %{pending: pending} = state)
+      when pending != nil,
+      do: {:reply, {:error, :already_connecting}, state}
+
   def handle_call({:connect_saved_kubectl, entry}, from, state) do
     params =
       {:kubectl, entry["kubeconfig"], entry["namespace"], entry["pod"], entry["container"],
@@ -388,12 +392,13 @@ defmodule Beamdash.Target do
     end
   end
 
-  def handle_call({:switch, node}, from, %{params: {:docker, _container}} = state) do
-    case Docker.find_container(node) do
-      {:ok, container} -> handle_call({:connect_docker, container}, from, state)
-      {:error, _} = error -> {:reply, error, state}
-    end
-  end
+  # the container lookup runs in the connect task, not in this process
+  # the current connection stays up until the lookup and connect have succeeded
+  def handle_call({:switch, node}, from, %{params: {:docker, _container}, pending: nil} = state),
+    do: start_connect({:docker_node, node}, nil, from, state, keep_current: true)
+
+  def handle_call({:switch, _node}, _from, %{params: {:docker, _container}} = state),
+    do: {:reply, {:error, :already_connecting}, state}
 
   def handle_call({:switch, node}, from, %{params: {:direct, _, current_cookie}} = state) do
     handle_call({:connect, node, cookie_to(state, node, current_cookie)}, from, state)
@@ -416,8 +421,10 @@ defmodule Beamdash.Target do
     do: {:reply, :docker, state}
 
   def handle_call(:disconnect, _from, %{pending: %{} = pending} = state) do
+    # a switch keeps the old connection up while it connects, so drop that too
     publish_connecting(nil)
-    {:reply, :ok, %{state | pending: %{pending | cancelled: true}}}
+    state = %{state | pending: %{pending | cancelled: true}}
+    {:reply, :ok, state |> cancel_reconnect() |> drop_current(:user)}
   end
 
   def handle_call(:disconnect, _from, state) do
@@ -517,6 +524,10 @@ defmodule Beamdash.Target do
         {:noreply, state}
 
       {{:ok, connection}, false} ->
+        # a switch kept the old connection up while it connected; drop it now
+        # (a no-op for a connect that started with nothing connected), and
+        # stop any reconnect a mid-switch nodedown scheduled for the old one
+        state = state |> cancel_reconnect() |> drop_current(:reconnect)
         GenServer.reply(pending.from, {:ok, connection.info})
         {:noreply, connected(state, connection)}
 
@@ -524,6 +535,13 @@ defmodule Beamdash.Target do
         GenServer.reply(pending.from, error)
         {:noreply, state}
     end
+  end
+
+  # A result whose connect is no longer pending (it was superseded, say)
+  # must not leave its node and tunnel up.
+  def handle_info({:connect_result, _stale, result}, state) do
+    undo_connection(result)
+    {:noreply, state}
   end
 
   def handle_info({:DOWN, _ref, :process, pid, reason}, %{pending: %{pid: pid} = pending} = state) do
@@ -680,6 +698,11 @@ defmodule Beamdash.Target do
                params: params
              }}
 
+          {:error, {:node_name_in_use, _node}} = error ->
+            # the same clash: a fresh read of the pod would not change it
+            Kubectl.close(tunnel)
+            error
+
           {:error, {:name_domain_conflict, _, _, _}} = error ->
             # reading the pod again would not help: the clash is with what
             # beamdash is connected to, not with the saved details
@@ -699,11 +722,21 @@ defmodule Beamdash.Target do
       {:error, {:already_connected, _node}} = error ->
         error
 
+      {:error, {:node_name_in_use, _node}} = error ->
+        error
+
       {:error, reason} when known != nil ->
         {:error, {:saved_pod_unavailable, reason}}
 
       {:error, _} = error ->
         error
+    end
+  end
+
+  defp establish({:docker_node, node}, owner, progress, known) do
+    case Docker.find_container(node) do
+      {:ok, container} -> establish({:docker, container}, owner, progress, known)
+      {:error, _} = error -> error
     end
   end
 
@@ -758,8 +791,9 @@ defmodule Beamdash.Target do
     kind, reason -> {:error, {kind, reason}}
   end
 
-  defp start_connect(params, known, from, state) do
-    state = state |> cancel_reconnect() |> drop_current(:reconnect)
+  defp start_connect(params, known, from, state, opts \\ []) do
+    state = state |> cancel_reconnect()
+    state = if opts[:keep_current], do: state, else: drop_current(state, :reconnect)
     owner = self()
     ref = make_ref()
     progress = fn label, command -> send(owner, {:connect_progress, ref, label, command}) end

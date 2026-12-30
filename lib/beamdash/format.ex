@@ -290,8 +290,14 @@ defmodule Beamdash.Format do
 
   def error({:node_name_in_use, node}),
     do:
-      "#{node} is already connected from another container or pod, which has the same " <>
-        "node name. Disconnect that one first."
+      "#{node} is already connected from something else with the same node name (another " <>
+        "container, pod or direct connection). Disconnect that one first."
+
+  def error(:tunnel_failed),
+    do: "The kubectl port-forward to the pod stopped before the connection was made. Try again."
+
+  def error({:bad_container_address, ip}),
+    do: "The container's address #{ip} is not an IP address."
 
   def error({:already_connecting, node}),
     do: "#{node} is already being connected from another attempt."
@@ -308,6 +314,8 @@ defmodule Beamdash.Format do
 
   def error({:no_container_address, name}),
     do: "The container #{name} has no IP address on any network."
+
+  def error(:cancelled), do: "The connection was cancelled by a disconnect."
 
   def error(other), do: inspect(other)
 end

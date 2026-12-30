@@ -254,7 +254,7 @@ defmodule Beamdash.DockerTest do
 
       assert EpmdRoutes.get(node) == nil
 
-      assert {:error, {:already_connected, ^node}} =
+      assert {:error, {:node_name_in_use, ^node}} =
                Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd)
 
       assert EpmdRoutes.get(node) == nil
