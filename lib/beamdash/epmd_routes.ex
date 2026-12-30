@@ -36,6 +36,27 @@ defmodule Beamdash.EpmdRoutes do
     :ok
   end
 
+  @doc """
+  Routes `node` like `put/3`, but only if `check` accepts the route the node
+  has now (`nil` when none). `check` returns `:ok` or `{:error, reason}`, and
+  the check and the write run under a lock, so two connections to nodes with
+  one name can't both pass the check.
+  """
+  @spec claim(node(), :inet.ip_address(), :inet.port_number(), (term() -> :ok | {:error, term()})) ::
+          :ok | {:error, term()}
+  def claim(node, address, port, check) when is_atom(node) do
+    :global.trans(
+      {{__MODULE__, node}, self()},
+      fn ->
+        case check.(get(node)) do
+          :ok -> put(node, address, port)
+          {:error, _} = error -> error
+        end
+      end,
+      [node()]
+    )
+  end
+
   @doc "Forgets the route for `node`. `nil` (no route was made) is ignored."
   @spec delete(node() | nil) :: :ok
   def delete(nil), do: :ok

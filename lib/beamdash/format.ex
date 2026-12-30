@@ -288,6 +288,11 @@ defmodule Beamdash.Format do
         "every container's IP; Docker Desktop on macOS keeps them inside its VM, so this " <>
         "connection does not work there."
 
+  def error({:node_name_in_use, node}),
+    do:
+      "#{node} is already connected from another container or pod, which has the same " <>
+        "node name. Disconnect that one first."
+
   def error({:container_not_found, node}),
     do: "No running Docker container has the node #{node} in it."
 

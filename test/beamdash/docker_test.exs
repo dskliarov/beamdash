@@ -11,6 +11,21 @@ defmodule Beamdash.DockerTest do
                   "-setcookie local-cookie -name pace_keeper@pace-keeper-1.pace-keeper.local " <>
                   "-config /app/releases/0.1.0/sys"
 
+  test "a warning before docker's JSON does not break reading the image" do
+    exec = fn ["inspect" | _] ->
+      {"WARNING: Error parsing config file: bad json\n" <>
+         ~s([{"Config": {"Image": "pace-keeper:1.2"}}]\n), 0}
+    end
+
+    assert {:ok, "pace-keeper:1.2"} = Docker.image("pace-keeper-1", exec)
+  end
+
+  test "a node name too long for an atom is refused rather than crashing the listing" do
+    long = String.duplicate("a", 300)
+    flags = %{"name" => "#{long}@host"}
+    assert {:error, :beam_not_distributed} = Docker.node_name(flags, fn -> {:ok, "h"} end)
+  end
+
   defp top(lines) do
     rows = Enum.with_index(lines, 100) |> Enum.map(fn {line, pid} -> "#{pid}    #{line}" end)
     {Enum.join(["PID                 COMMAND" | rows], "\n") <> "\n", 0}
@@ -212,11 +227,31 @@ defmodule Beamdash.DockerTest do
         ["inspect", "--type", "container", "pace-keeper-1"] -> inspect_json()
       end
 
-      # the existing connection's route, which a refused connect must not touch
-      :ok = EpmdRoutes.put(node, {10, 9, 9, 9}, 45_696)
+      # the existing connection's route (this same container), which a refused
+      # connect must not touch
+      :ok = EpmdRoutes.put(node, {127, 0, 0, 1}, 45_700)
       on_exit(fn -> EpmdRoutes.delete(node) end)
 
       assert {:error, {:already_connected, ^node}} =
+               Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd)
+
+      assert EpmdRoutes.get(node) == {{127, 0, 0, 1}, 45_700}
+    end
+
+    test "refuses a container whose node name another connection uses, keeping its route" do
+      node = :"pace_keeper@pace-keeper-1.pace-keeper.local"
+      on_exit(fn -> EpmdRoutes.delete(node) end)
+      epmd = fake_epmd([{"pace_keeper", 45_695}])
+
+      exec = fn
+        ["top", "pace-keeper-1" | _] -> top([@release_beam])
+        ["inspect", "--type", "container", "pace-keeper-1"] -> inspect_json()
+      end
+
+      # another container (or pod) already routed under this name
+      :ok = EpmdRoutes.put(node, {10, 9, 9, 9}, 45_696)
+
+      assert {:error, {:node_name_in_use, ^node}} =
                Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd)
 
       assert EpmdRoutes.get(node) == {{10, 9, 9, 9}, 45_696}

@@ -59,6 +59,11 @@ defmodule Beamdash.Docker do
 
   @epmd_port 4369
   @docker_timeout 30_000
+  # A listing runs `docker top` and then `docker inspect` per container, each
+  # with @docker_timeout, so the whole listing waits longer than that. Shorter
+  # would kill the task first and leave its docker process running.
+  @list_timeout 90_000
+  @max_node_name 255
 
   defmodule Route do
     @moduledoc false
@@ -90,7 +95,7 @@ defmodule Beamdash.Docker do
         nodes =
           containers
           |> Task.async_stream(fn {name, image} -> listed(name, image, exec) end,
-            timeout: @docker_timeout,
+            timeout: @list_timeout,
             on_timeout: :kill_task
           )
           |> Enum.flat_map(fn
@@ -116,6 +121,8 @@ defmodule Beamdash.Docker do
     else
       _ -> nil
     end
+  catch
+    _, _ -> nil
   end
 
   @doc """
@@ -187,16 +194,37 @@ defmodule Beamdash.Docker do
 
       # Checked before the route is written: a route to a node that is already
       # connected would redirect that node's own address too (see EpmdRoutes).
-      if node in Node.list(:connected), do: throw({:already_connected, node})
-
-      :ok = EpmdRoutes.put(node, address, port)
+      :ok = reserve(node, address, port)
 
       {:ok,
        %{node: node, cookie: cookie, route: %Route{node: node, address: address, port: port}}}
     end
   catch
-    {:already_connected, node} -> {:error, {:already_connected, node}}
+    {:refused, reason} -> {:error, reason}
     kind, reason -> {:error, {:docker_failed, {kind, reason}}}
+  end
+
+  # Writes the route for `node` only if no other connection uses its name:
+  # a route to another container or pod, or a node connected some other way,
+  # means a different node that happens to share the name. The same container
+  # again is `:already_connected`, so the existing connection is selected.
+  defp reserve(node, address, port) do
+    result =
+      EpmdRoutes.claim(node, address, port, fn current ->
+        connected? = node in Node.list(:connected)
+
+        cond do
+          connected? and current == {address, port} -> {:error, {:already_connected, node}}
+          connected? -> {:error, {:node_name_in_use, node}}
+          current in [nil, {address, port}] -> :ok
+          true -> {:error, {:node_name_in_use, node}}
+        end
+      end)
+
+    case result do
+      :ok -> :ok
+      {:error, reason} -> throw({:refused, reason})
+    end
   end
 
   defp step(progress, label) do
@@ -291,12 +319,27 @@ defmodule Beamdash.Docker do
 
   defp full_name(name, hostname, trim) do
     if String.contains?(name, "@") do
-      {:ok, String.to_atom(name)}
+      to_node(name)
     else
       with {:ok, host} when host != "" <- hostname.(),
-           do: {:ok, String.to_atom("#{name}@#{trim.(host)}")},
+           do: to_node("#{name}@#{trim.(host)}"),
            else: (_ -> {:error, :beam_not_distributed})
     end
+  end
+
+  # Container output becomes atoms here, and atoms are limited to 255
+  # characters, so a name that is too long or malformed is refused instead.
+  defp to_node(name) do
+    if String.length(name) <= @max_node_name and
+         String.match?(name, ~r/\A[^@\s]+@[^@\s]+\z/),
+       do: {:ok, String.to_atom(name)},
+       else: {:error, :beam_not_distributed}
+  end
+
+  defp to_cookie(cookie) do
+    if String.length(cookie) <= @max_node_name and not String.match?(cookie, ~r/\s/),
+      do: String.to_atom(cookie),
+      else: nil
   end
 
   defp hostname(container, exec) do
@@ -319,13 +362,13 @@ defmodule Beamdash.Docker do
   # release reads, then the `.erlang.cookie` file in the node's home. When
   # none of those has it, connect without one: the node may share this VM's
   # own default cookie.
-  defp cookie(%{"setcookie" => cookie}, _info, _container, _exec), do: String.to_atom(cookie)
+  defp cookie(%{"setcookie" => cookie}, _info, _container, _exec), do: to_cookie(cookie)
 
   defp cookie(flags, info, container, exec) do
     env = get_in(info, ["Config", "Env"]) || []
 
     case Enum.find_value(env, &env_value(&1, "RELEASE_COOKIE")) do
-      cookie when cookie not in [nil, ""] -> String.to_atom(cookie)
+      cookie when cookie not in [nil, ""] -> to_cookie(cookie)
       _ -> cookie_file(flags, env, container, exec)
     end
   end
@@ -334,8 +377,12 @@ defmodule Beamdash.Docker do
     home = flags["home"] || Enum.find_value(env, &env_value(&1, "HOME")) || "/root"
 
     case exec.(["exec", container, "cat", Path.join(home, ".erlang.cookie")]) do
-      {cookie, 0} when cookie != "" -> cookie |> String.trim() |> String.to_atom()
-      _ -> nil
+      {output, 0} ->
+        # warnings may precede the cookie on the merged output: it is the last line
+        output |> String.split("\n", trim: true) |> List.last() |> to_cookie()
+
+      _ ->
+        nil
     end
   end
 
@@ -380,7 +427,7 @@ defmodule Beamdash.Docker do
   defp inspect_container(container, exec) do
     case exec.(["inspect", "--type", "container", container]) do
       {output, 0} ->
-        case Jason.decode(output) do
+        case Jason.decode(json_payload(output)) do
           {:ok, [info | _]} -> {:ok, info}
           _ -> {:error, {:docker_failed, {:unparseable_inspect, container}}}
         end
@@ -396,6 +443,15 @@ defmodule Beamdash.Docker do
   def command_line(args), do: Enum.map_join(["docker" | args], " ", &shell_quote/1)
 
   @doc false
+  # docker prints its warnings (stderr, merged into the output) before the
+  # JSON; the JSON is everything from the first line that starts with "[".
+  defp json_payload(output) do
+    case Regex.run(~r/^\[.*/ms, output) do
+      [json] -> json
+      nil -> output
+    end
+  end
+
   def run_docker(args, timeout \\ @docker_timeout) do
     case System.find_executable("docker") do
       nil ->
