@@ -464,6 +464,7 @@ defmodule BeamdashWeb.ProfileLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected} class="help">
@@ -486,8 +487,7 @@ defmodule BeamdashWeb.ProfileLive do
               @available,
               1
             )}, but its release doesn't include tools, and beamdash couldn't load its own tprof there.
-            Add <code>tools</code>
-            to the release's applications to profile it.
+            Add <code>tools</code> to the release's applications to profile it.
           <% else %>
             Profiling uses tprof, which comes with OTP 27 and later; {@node} runs OTP {elem(
               @available,
@@ -711,10 +711,10 @@ defmodule BeamdashWeb.ProfileLive do
               <span class="muted small">
                 {Format.number(@profile.result.functions)} function{if @profile.result.functions != 1,
                   do: "s"} measured
-                · {if @profile.status == :running, do: "so far", else: "final"}, {Calendar.strftime(
+                · {if @profile.status == :running, do: "so far", else: "final"}, {Beamdash.Clock.clock(
                   @profile.result.collected_at,
-                  "%H:%M:%S"
-                )} UTC
+                  @timezone
+                )} {Beamdash.Clock.label(@timezone)}
               </span>
             </div>
 

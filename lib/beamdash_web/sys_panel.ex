@@ -34,7 +34,8 @@ defmodule BeamdashWeb.SysPanel do
        exited: nil,
        active: false,
        pending: nil,
-       loaded_syntax: nil
+       loaded_syntax: nil,
+       loaded_timezone: nil
      )
      |> stream(:events, [], limit: @max_events)}
   end
@@ -75,15 +76,19 @@ defmodule BeamdashWeb.SysPanel do
     socket = assign(socket, assigns)
     socket = if socket.assigns.active, do: assign(socket, unseen: 0), else: socket
 
-    if socket.assigns.loaded_syntax != socket.assigns.syntax,
-      do: {:ok, reload(socket)},
-      else: {:ok, socket}
+    if socket.assigns.loaded_syntax != socket.assigns.syntax or
+         socket.assigns.loaded_timezone != socket.assigns.timezone,
+       do: {:ok, reload(socket)},
+       else: {:ok, socket}
   end
 
   defp reload(socket) do
     case SysTracer.info(socket.assigns.pid) do
       nil ->
-        assign(socket, loaded_syntax: socket.assigns.syntax)
+        assign(socket,
+          loaded_syntax: socket.assigns.syntax,
+          loaded_timezone: socket.assigns.timezone
+        )
 
       %{events: events, dropped: dropped, exited: exited} ->
         newest_first = events |> Enum.reverse() |> Enum.take(@max_events)
@@ -94,7 +99,8 @@ defmodule BeamdashWeb.SysPanel do
           count: length(newest_first),
           dropped: dropped,
           exited: exited,
-          loaded_syntax: socket.assigns.syntax
+          loaded_syntax: socket.assigns.syntax,
+          loaded_timezone: socket.assigns.timezone
         )
     end
   end
@@ -192,7 +198,7 @@ defmodule BeamdashWeb.SysPanel do
             <%!-- stays open while new events are patched in --%>
             <details phx-mounted={JS.ignore_attributes(["open"])}>
               <summary>
-                <span class="ev-time mono muted">{Format.time(ev.at_us)}</span>
+                <span class="ev-time mono muted">{Format.time(ev.at_us, @timezone)}</span>
                 <span class={["ev-tag", "ev-#{tag}"]}>{tag}</span>
                 <span class="ev-text mono">{text}</span>
               </summary>

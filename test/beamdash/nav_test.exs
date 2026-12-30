@@ -23,7 +23,7 @@ defmodule Beamdash.NavTest do
 
     assert Enum.sort(paths) ==
              Enum.sort(
-               ~w(/system /nodes /load /apps /modules /console /memory /compare /kubernetes /logs / /gc /crashes /insights /snapshots /trace /seq /profile)
+               ~w(/ /nodes /load /apps /modules /console /memory /compare /kubernetes /logs /processes /gc /crashes /insights /snapshots /trace /seq /profile)
              )
 
     keys = Enum.map(tabs, &elem(&1, 4)) ++ [","]
@@ -91,6 +91,14 @@ defmodule Beamdash.NavTest do
     assert attrs =~ ~s(aria-current="page")
     # no tab is current on a plugin page
     refute h =~ ~s(class="tab active")
+  end
+
+  test "a link from when Processes was at the root goes to /processes" do
+    conn =
+      %{Phoenix.ConnTest.build_conn() | host: "localhost"}
+      |> Phoenix.ConnTest.dispatch(BeamdashWeb.Endpoint, :get, "/?pid=%3C0.85.0%3E")
+
+    assert Phoenix.ConnTest.redirected_to(conn) == "/processes?pid=%3C0.85.0%3E"
   end
 
   test "no Plugins menu without active plugins" do

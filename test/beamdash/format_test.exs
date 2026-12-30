@@ -78,7 +78,7 @@ defmodule Beamdash.FormatTest do
     assert Format.duration(entry) == "250 µs"
     assert Format.duration(%{entry | return_us: 2_501_000}) == "2.5 s"
     assert Format.duration(%{entry | return_us: nil}) == ""
-    assert Format.time(0) == "00:00:00.000"
+    assert Format.time(0, "Etc/UTC") == "00:00:00.000"
   end
 
   test "long terms are truncated in both syntaxes" do

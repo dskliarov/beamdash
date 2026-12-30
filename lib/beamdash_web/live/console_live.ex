@@ -276,6 +276,7 @@ defmodule BeamdashWeb.ConsoleLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
       <h1>Remote console</h1>
       <nav class="seg" aria-label="Console mode">

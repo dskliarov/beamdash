@@ -238,6 +238,7 @@ defmodule Beamdash.JevFeaturesTest do
         %{
           active: :gc,
           syntax: :erlang,
+          timezone: "Etc/UTC",
           conn: nil,
           ask: s.assigns.ask,
           ask_on: true

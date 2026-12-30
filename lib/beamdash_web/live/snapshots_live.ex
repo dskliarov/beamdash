@@ -59,7 +59,7 @@ defmodule BeamdashWeb.SnapshotsLive do
 
       {:ok, load(socket)}
     else
-      {:ok, redirect(socket, to: "/")}
+      {:ok, redirect(socket, to: "/processes")}
     end
   end
 
@@ -134,7 +134,7 @@ defmodule BeamdashWeb.SnapshotsLive do
       Process.send_after(self(), :tick, @refresh_ms)
       {:noreply, socket |> refresh_node() |> load()}
     else
-      {:noreply, redirect(socket, to: "/")}
+      {:noreply, redirect(socket, to: "/processes")}
     end
   end
 
@@ -160,6 +160,7 @@ defmodule BeamdashWeb.SnapshotsLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <section class="insights-card" aria-labelledby="snapshots-heading">
@@ -254,7 +255,11 @@ defmodule BeamdashWeb.SnapshotsLive do
 
         <.suspect_table :if={@enabled and @suspects.suspects != []} suspects={@suspects} />
 
-        <.node_memory :if={@enabled and @node_memory} memory={@node_memory} />
+        <.node_memory
+          :if={@enabled and @node_memory}
+          memory={@node_memory}
+          timezone={@timezone}
+        />
 
         <p :if={@enabled and @snapshots == []} class="muted">
           No snapshots in this window yet.
@@ -266,7 +271,7 @@ defmodule BeamdashWeb.SnapshotsLive do
               <table class="insights-table">
                 <thead>
                   <tr>
-                    <th>Snapshot (UTC)</th>
+                    <th>Snapshot ({Beamdash.Clock.label(@timezone)})</th>
                     <th class="num">Processes</th>
                   </tr>
                 </thead>
@@ -280,7 +285,7 @@ defmodule BeamdashWeb.SnapshotsLive do
                         phx-value-at={snapshot.at}
                         aria-pressed={to_string(snapshot.at == @selected)}
                       >
-                        {time(snapshot.at)}
+                        {time(snapshot.at, @timezone)}
                       </button>
                     </td>
                     <td class="num">{Format.number(snapshot.count)}</td>
@@ -300,7 +305,9 @@ defmodule BeamdashWeb.SnapshotsLive do
 
           <div class="snapshot-detail">
             <h4>
-              Snapshot at {time(@selected)} UTC · {Format.number(length(@detail))} processes
+              Snapshot at {time(@selected, @timezone)} {Beamdash.Clock.label(@timezone)} · {Format.number(
+                length(@detail)
+              )} processes
             </h4>
             <p :if={@detail == []} class="muted small">
               No rows left for this snapshot. It may have been purged or filtered out.
@@ -601,9 +608,9 @@ defmodule BeamdashWeb.SnapshotsLive do
   defp node_memory(assigns) do
     ~H"""
     <div class="snapshot-memory">
-      <h4>Node memory · {time(@memory.at)} UTC</h4>
+      <h4>Node memory · {time(@memory.at, @timezone)} {Beamdash.Clock.label(@timezone)}</h4>
       <p class="muted small">
-        Changes are against {time(@memory.since)} UTC, the oldest sample shown. Tables are the
+        Changes are against {time(@memory.since, @timezone)} {Beamdash.Clock.label(@timezone)}, the oldest sample shown. Tables are the
         largest ten in each sample; "new" means the table was not among the largest ten then.
       </p>
       <table class="insights-table">
@@ -733,15 +740,15 @@ defmodule BeamdashWeb.SnapshotsLive do
   defp text(value), do: inspect(value)
 
   defp process_link(pid),
-    do: "/?" <> URI.encode_query(%{"pid" => String.replace_prefix(pid, "#PID", "")})
+    do: "/processes?" <> URI.encode_query(%{"pid" => String.replace_prefix(pid, "#PID", "")})
 
   defp process(row, key), do: get_in(row.data, ["process", key])
 
   defp process_name(row),
     do: process(row, "name") || process(row, "initial_call") || "unnamed"
 
-  defp time(ms),
-    do: ms |> DateTime.from_unix!(:millisecond) |> Calendar.strftime("%Y-%m-%d %H:%M:%S")
+  defp time(ms, zone),
+    do: ms |> Beamdash.Clock.from_unix(:millisecond, zone) |> Beamdash.Clock.stamp(zone)
 
   defp bytes(n) when is_integer(n), do: Format.bytes(n)
   defp bytes(_), do: "–"

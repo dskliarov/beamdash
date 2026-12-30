@@ -4,7 +4,10 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const script = fs.readFileSync('priv/static/assets/module_editor.js', 'utf8');
 
-function setup(storage = new Map()) {
+// mounted() loads CodeMirror lazily and creates the editor in a later tick.
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+async function setup(storage = new Map()) {
   const events = [];
   const input = { value: 'original', dispatchEvent: (event) => events.push(event.type), form: { requestSubmit() { events.push('submit'); } } };
   const host = {};
@@ -30,11 +33,12 @@ function setup(storage = new Map()) {
     querySelector: (selector) => selector === 'textarea' ? input : host,
   } };
   hook.mounted();
-  return { hook, input, host, api, context, classes, events };
+  await flush();
+  return { hook, input, host, get api() { return api; }, context, classes, events };
 }
 
-test('edits update the form, while stale server echoes cannot replace newer typing', () => {
-  const e = setup();
+test('edits update the form, while stale server echoes cannot replace newer typing', async () => {
+  const e = await setup();
   assert.ok(e.classes.has('is-codemirror'));
   e.api.type('newest draft');
   assert.equal(e.input.value, 'newest draft');
@@ -47,8 +51,8 @@ test('edits update the form, while stale server echoes cannot replace newer typi
   assert.equal(e.events.at(-1), 'submit');
 });
 
-test('clear/discard revisions replace the document and language changes reconfigure it', () => {
-  const e = setup();
+test('clear/discard revisions replace the document and language changes reconfigure it', async () => {
+  const e = await setup();
   e.api.type('draft');
   e.input.value = '';
   e.hook.el.dataset.revision = '2';
@@ -63,9 +67,9 @@ test('clear/discard revisions replace the document and language changes reconfig
   assert.equal(e.events.length, 1);
 });
 
-test('resized height survives patches and remounts, and the editor is destroyed', () => {
+test('resized height survives patches and remounts, and the editor is destroyed', async () => {
   const storage = new Map();
-  const e = setup(storage);
+  const e = await setup(storage);
   e.hook.el.style.height = '720px';
   e.context.resize();
   e.hook.beforeUpdate();
@@ -75,5 +79,26 @@ test('resized height survives patches and remounts, and the editor is destroyed'
   e.hook.destroyed();
   assert.ok(e.api.destroyed);
   assert.ok(e.context.disconnected);
-  assert.equal(setup(storage).hook.el.style.height, '720px');
+  assert.equal((await setup(storage)).hook.el.style.height, '720px');
+});
+
+test('an element removed before CodeMirror finishes loading never gets an editor', async () => {
+  let created = 0;
+  const context = {
+    Event: class {},
+    localStorage: { getItem: () => null, setItem() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    BeamCodeMirror: { createEditor() { created += 1; return { requestMeasure() {}, destroy() {} }; } }
+  };
+  vm.runInNewContext(script, context);
+  const input = { value: '', dispatchEvent() {} };
+  const hook = { ...context.BeamModuleEditor, el: {
+    dataset: { language: 'elixir', revision: '1' }, style: {},
+    classList: { add() {}, remove() {} },
+    querySelector: (selector) => selector === 'textarea' ? input : {},
+  } };
+  hook.mounted();
+  hook.destroyed();
+  await flush();
+  assert.equal(created, 0);
 });

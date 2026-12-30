@@ -2,6 +2,15 @@ defmodule Beamdash.SettingsTest do
   use ExUnit.Case, async: false
   alias Beamdash.{Format, GCAdvisor, Settings}
 
+  # What is saved so far. No file yet means nothing is saved; a test must not
+  # depend on an earlier test having written one.
+  defp saved_settings do
+    case File.read(Settings.path()) do
+      {:ok, json} -> Jason.decode!(json)
+      {:error, :enoent} -> %{}
+    end
+  end
+
   setup do
     previous = Settings.jev_enabled?()
     on_exit(fn -> Settings.put_jev_enabled(previous) end)
@@ -43,7 +52,7 @@ defmodule Beamdash.SettingsTest do
     assert {:error, _} = Settings.put_ai_provider("unknown", "model")
     Settings.reload()
     assert Settings.ai_provider() == %{"provider" => "anthropic", "model" => "example-model"}
-    saved = Settings.path() |> File.read!() |> Jason.decode!()
+    saved = saved_settings()
     assert saved["ai_provider"] == Settings.ai_provider()
     conn = Plug.Test.conn(:get, "/settings") |> BeamdashWeb.Endpoint.call([])
     assert conn.resp_body =~ "Connecting these providers to Analyze is not yet implemented"
@@ -80,7 +89,7 @@ defmodule Beamdash.SettingsTest do
 
     {:noreply, socket} = view.handle_event("toggle_auto_reconnect", %{}, socket)
     assert socket.assigns.auto_reconnect
-    assert %{"auto_reconnect" => true} = Settings.path() |> File.read!() |> Jason.decode!()
+    assert %{"auto_reconnect" => true} = saved_settings()
     :ok = Settings.reload()
     assert Settings.auto_reconnect?()
 
@@ -94,7 +103,7 @@ defmodule Beamdash.SettingsTest do
 
     {:noreply, socket} = view.handle_event("toggle_auto_reconnect", %{}, socket)
     refute socket.assigns.auto_reconnect
-    refute Map.has_key?(Settings.path() |> File.read!() |> Jason.decode!(), "auto_reconnect")
+    refute Map.has_key?(saved_settings(), "auto_reconnect")
   end
 
   test "multiple connections is off until switched on, and saved" do
@@ -109,7 +118,7 @@ defmodule Beamdash.SettingsTest do
 
     {:noreply, socket} = view.handle_event("toggle_multiple_connections", %{}, socket)
     assert socket.assigns.multiple_connections
-    assert %{"multiple_connections" => true} = Settings.path() |> File.read!() |> Jason.decode!()
+    assert %{"multiple_connections" => true} = saved_settings()
     :ok = Settings.reload()
     assert Settings.multiple_connections?()
 
@@ -125,7 +134,7 @@ defmodule Beamdash.SettingsTest do
     refute socket.assigns.multiple_connections
 
     refute Map.has_key?(
-             Settings.path() |> File.read!() |> Jason.decode!(),
+             saved_settings(),
              "multiple_connections"
            )
   end
@@ -178,7 +187,7 @@ defmodule Beamdash.SettingsTest do
 
     {:noreply, socket} = view.handle_event("toggle_snapshots", %{}, socket)
     assert socket.assigns.snapshots_enabled
-    assert %{"snapshots_enabled" => true} = Settings.path() |> File.read!() |> Jason.decode!()
+    assert %{"snapshots_enabled" => true} = saved_settings()
     :ok = Settings.reload()
     assert Settings.snapshots_enabled?()
 
@@ -192,7 +201,7 @@ defmodule Beamdash.SettingsTest do
 
     {:noreply, socket} = view.handle_event("toggle_snapshots", %{}, socket)
     refute socket.assigns.snapshots_enabled
-    refute Map.has_key?(Settings.path() |> File.read!() |> Jason.decode!(), "snapshots_enabled")
+    refute Map.has_key?(saved_settings(), "snapshots_enabled")
   end
 
   test "until switched, Jev is on only when an API key is configured" do
@@ -510,10 +519,10 @@ defmodule Beamdash.SettingsTest do
 
     Settings.reload()
     assert Settings.rpc_timeout() == 12_000
-    assert %{"rpc_timeout" => 12_000} = Settings.path() |> File.read!() |> Jason.decode!()
+    assert %{"rpc_timeout" => 12_000} = saved_settings()
 
     :ok = Settings.put_rpc_timeout(5_000)
-    refute Map.has_key?(Settings.path() |> File.read!() |> Jason.decode!(), "rpc_timeout")
+    refute Map.has_key?(saved_settings(), "rpc_timeout")
 
     {:ok, socket} =
       BeamdashWeb.SettingsLive.mount(
@@ -532,12 +541,12 @@ defmodule Beamdash.SettingsTest do
   test "trace call timeout defaults to 30 s, is saved, and resets to the default" do
     on_exit(fn -> Settings.put_trace_timeout(30_000) end)
     assert Settings.trace_timeout() == 30_000
-    refute Map.has_key?(Settings.path() |> File.read!() |> Jason.decode!(), "trace_timeout")
+    refute Map.has_key?(saved_settings(), "trace_timeout")
 
     assert :ok = Settings.put_trace_timeout(45_000)
     Settings.reload()
     assert Settings.trace_timeout() == 45_000
-    assert %{"trace_timeout" => 45_000} = Settings.path() |> File.read!() |> Jason.decode!()
+    assert %{"trace_timeout" => 45_000} = saved_settings()
 
     {:ok, socket} =
       BeamdashWeb.SettingsLive.mount(
@@ -553,18 +562,18 @@ defmodule Beamdash.SettingsTest do
     assert Settings.trace_timeout() == 45_000
 
     :ok = Settings.put_trace_timeout(30_000)
-    refute Map.has_key?(Settings.path() |> File.read!() |> Jason.decode!(), "trace_timeout")
+    refute Map.has_key?(saved_settings(), "trace_timeout")
   end
 
   test "trace stop-after defaults to 5 calls, is saved, and resets to the default" do
     on_exit(fn -> Settings.put_trace_call_limit(5) end)
     assert Settings.trace_call_limit() == 5
-    refute Map.has_key?(Settings.path() |> File.read!() |> Jason.decode!(), "trace_call_limit")
+    refute Map.has_key?(saved_settings(), "trace_call_limit")
 
     assert :ok = Settings.put_trace_call_limit(50)
     Settings.reload()
     assert Settings.trace_call_limit() == 50
-    assert %{"trace_call_limit" => 50} = Settings.path() |> File.read!() |> Jason.decode!()
+    assert %{"trace_call_limit" => 50} = saved_settings()
 
     {:ok, socket} =
       BeamdashWeb.SettingsLive.mount(
@@ -580,7 +589,7 @@ defmodule Beamdash.SettingsTest do
     assert Settings.trace_call_limit() == 50
 
     :ok = Settings.put_trace_call_limit(5)
-    refute Map.has_key?(Settings.path() |> File.read!() |> Jason.decode!(), "trace_call_limit")
+    refute Map.has_key?(saved_settings(), "trace_call_limit")
   end
 
   test "GC page disables analysis and clears old advice when Jev is switched off" do

@@ -29,7 +29,15 @@ defmodule Beamdash.Logs.Group do
     ]
   end
 
-  @doc "The grouping key `{node, level, where, masked_message}` of an entry."
+  @doc """
+  The grouping key `{node, level, where, masked_message}` of an entry. The
+  masking regexes are costly, so an entry stored with `with_key/1` returns
+  the key it was given instead of masking its message again.
+  """
+  # Trusts the stored key: code that changes an entry's level, where, node or
+  # first message line after `with_key/1` must store the key again.
+  def key(%{group_key: key}), do: key
+
   def key(%{level: level, where: where, message: message} = entry) do
     masked =
       Enum.map_join(mask_spans(first_line(message)), fn
@@ -39,6 +47,9 @@ defmodule Beamdash.Logs.Group do
 
     {Map.get(entry, :node), level, where, masked}
   end
+
+  @doc "Stores the entry's grouping key on it, once, when the entry arrives."
+  def with_key(entry), do: Map.put(entry, :group_key, key(entry))
 
   # continuation lines join their entry without changing the row it is grouped in
   defp first_line(message), do: message |> String.split("\n", parts: 2) |> hd()

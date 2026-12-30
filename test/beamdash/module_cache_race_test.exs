@@ -34,11 +34,26 @@ defmodule Beamdash.ModuleCacheRaceTest do
     %{cache: cache}
   end
 
+  test "connecting and periodic expiry do not fetch modules without a reader", ctx do
+    send(ctx.cache, {:beamdash_target, {:connected, :n1@host}})
+    refute_receive {:fetch, _, _}, 100
+    reader = Task.async(fn -> ModuleCache.modules(ctx.cache) end)
+    assert_receive {:fetch, _, from}
+    GenServer.reply(from, {:ok, []})
+    assert {:ok, []} = Task.await(reader)
+    assert {:ok, []} = ModuleCache.modules(ctx.cache)
+    send(ctx.cache, :refresh)
+    refute_receive {:fetch, _, _}, 100
+    reader = Task.async(fn -> ModuleCache.modules(ctx.cache) end)
+    assert_receive {:fetch, _, from}
+    GenServer.reply(from, {:ok, [{:new, [], []}]})
+    assert {:ok, [{:new, [], []}]} = Task.await(reader)
+  end
+
   test "a disconnect answers the callers waiting for the list and drops the fetch", ctx do
     send(ctx.cache, {:beamdash_target, {:connected, :n1@host}})
-    assert_receive {:fetch, 30_000, _from}
-
     waiter = Task.async(fn -> ModuleCache.modules(ctx.cache) end)
+    assert_receive {:fetch, 30_000, _from}
     await_waiting(ctx.cache)
 
     send(ctx.cache, {:beamdash_target, {:disconnected, :n1@host}})
@@ -49,9 +64,8 @@ defmodule Beamdash.ModuleCacheRaceTest do
 
   test "a reconnect during a fetch fetches again and ignores the old node's answer", ctx do
     send(ctx.cache, {:beamdash_target, {:connected, :old@host}})
-    assert_receive {:fetch, 30_000, old}
-
     waiter = Task.async(fn -> ModuleCache.modules(ctx.cache) end)
+    assert_receive {:fetch, 30_000, old}
     await_waiting(ctx.cache)
 
     send(ctx.cache, {:beamdash_target, {:connected, :new@host}})
@@ -66,9 +80,8 @@ defmodule Beamdash.ModuleCacheRaceTest do
 
   test "timeouts retry at 33 s and 36 s, then wait 60 s before starting over at 30 s", ctx do
     send(ctx.cache, {:beamdash_target, {:connected, :n1@host}})
-    assert_receive {:fetch, 30_000, first}
-
     waiter = Task.async(fn -> ModuleCache.modules(ctx.cache) end)
+    assert_receive {:fetch, 30_000, first}
     await_waiting(ctx.cache)
     GenServer.reply(first, @timeout_reply)
 
@@ -84,7 +97,11 @@ defmodule Beamdash.ModuleCacheRaceTest do
     assert is_reference(timer)
 
     send(ctx.cache, :retry)
-    assert_receive {:fetch, 30_000, _}
+    refute_receive {:fetch, _, _}, 50
+    retry = Task.async(fn -> ModuleCache.modules(ctx.cache) end)
+    assert_receive {:fetch, 30_000, from}
+    GenServer.reply(from, {:ok, []})
+    assert {:ok, []} = Task.await(retry)
   end
 
   test "the retry steps and the give-up wait follow the trace timeout setting", ctx do
@@ -92,9 +109,8 @@ defmodule Beamdash.ModuleCacheRaceTest do
     :ok = Settings.put_trace_timeout(60_000)
 
     send(ctx.cache, {:beamdash_target, {:connected, :n1@host}})
-    assert_receive {:fetch, 60_000, first}
-
     waiter = Task.async(fn -> ModuleCache.modules(ctx.cache) end)
+    assert_receive {:fetch, 60_000, first}
     await_waiting(ctx.cache)
     GenServer.reply(first, @timeout_reply)
     assert_receive {:fetch, 66_000, second}
@@ -123,9 +139,8 @@ defmodule Beamdash.ModuleCacheRaceTest do
 
   test "a failure other than a timeout is answered at once, not retried", ctx do
     send(ctx.cache, {:beamdash_target, {:connected, :n1@host}})
-    assert_receive {:fetch, 30_000, from}
-
     waiter = Task.async(fn -> ModuleCache.modules(ctx.cache) end)
+    assert_receive {:fetch, 30_000, from}
     await_waiting(ctx.cache)
     GenServer.reply(from, {:error, :not_connected})
 

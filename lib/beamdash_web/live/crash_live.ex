@@ -75,6 +75,7 @@ defmodule BeamdashWeb.CrashLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <div :if={@server != Target and @status == :connected} id="crashes-run" class="active-traces">
@@ -100,7 +101,7 @@ defmodule BeamdashWeb.CrashLive do
       <table :if={@reports != []} class="log crash-table">
         <thead>
           <tr>
-            <th>Time (UTC)</th>
+            <th>Time ({Beamdash.Clock.label(@timezone)})</th>
             <th>Process</th>
             <th>Started as</th>
             <th>Reason</th>
@@ -113,7 +114,7 @@ defmodule BeamdashWeb.CrashLive do
               phx-click="select"
               phx-value-id={c.id}
             >
-              <td class="mono">{c.at |> DateTime.to_time() |> Time.truncate(:millisecond)}</td>
+              <td class="mono">{Beamdash.Clock.precise(c.at, @timezone)}</td>
               <td class="mono">
                 {if c.registered_name,
                   do: Format.name(c.registered_name, @syntax),

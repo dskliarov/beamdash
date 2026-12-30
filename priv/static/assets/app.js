@@ -596,10 +596,70 @@ const LogExport = {
 // once with Highlight.js, whose language is the code element's
 // language-* class. The element is phx-update="ignore", so it stays so.
 // Very large sources are left plain: highlighting them would stall the page.
+// Highlight.js (about 120 KB with the Erlang and Elixir grammars) is fetched the
+// first time a source is shown, not on every page. The grammars register on the
+// library, so they load after it, one at a time.
+let highlightLoading = null;
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = () => {
+      script.remove();
+      reject(new Error(`${src} failed to load`));
+    };
+    document.head.appendChild(script);
+  });
+}
+let highlightReady = false;
+function loadHighlight() {
+  // Gated on the whole chain, not on window.hljs: a grammar that fails after the
+  // library loaded must be retried, not skipped.
+  if (highlightReady) return Promise.resolve();
+  if (!highlightLoading) {
+    highlightLoading = ['highlight.min.js', 'erlang.min.js', 'elixir.min.js']
+      .reduce((chain, file) => chain.then(() => loadScript(`/assets/vendor/highlight/${file}`)), Promise.resolve())
+      .then(() => {
+        highlightReady = true;
+      })
+      .catch((error) => {
+        highlightLoading = null;
+        throw error;
+      });
+  }
+  return highlightLoading;
+}
+
 const Highlight = {
   mounted() {
-    if (!window.hljs || this.el.textContent.length > 500000) return;
-    window.hljs.highlightElement(this.el);
+    if (this.el.textContent.length > 500000) return;
+    loadHighlight()
+      .then(() => {
+        if (!this.dead) window.hljs.highlightElement(this.el);
+      })
+      .catch((error) => console.error(error));
+  },
+  destroyed() {
+    this.dead = true;
+  },
+};
+
+// The notebook's source editor paints with the same library, so it asks for it
+// too and repaints once it has arrived.
+const SourceEditor = {
+  ...globalThis.BeamSourceEditor,
+  mounted() {
+    globalThis.BeamSourceEditor.mounted.call(this);
+    loadHighlight()
+      .then(() => {
+        if (!this.dead) this.paint();
+      })
+      .catch((error) => console.error(error));
+  },
+  destroyed() {
+    this.dead = true;
+    globalThis.BeamSourceEditor.destroyed.call(this);
   },
 };
 
@@ -623,7 +683,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {
   params: { _csrf_token: csrfToken },
   dom: { onPatchStart: target => MemoryScroll.onPatchStart(target), onPatchEnd: () => MemoryScroll.onPatchEnd() },
-  hooks: { ColumnResize, LogsScroll: globalThis.BeamLogsScroll, KinoChart: globalThis.BeamKinoChart, Resizer, PersistSize, PersistExplorer, DockSpacer, NavOverflow, NamespaceCombobox, FormCombobox, RunDialog, LogExport, Highlight, SourceEditor: globalThis.BeamSourceEditor, ConsoleCompletion: globalThis.BeamConsoleCompletion, ReplConsole: globalThis.BeamReplConsole, NotebookFiles: globalThis.BeamNotebookFiles, CodeMirrorEditor: globalThis.BeamModuleEditor },
+  hooks: { ColumnResize, LogsScroll: globalThis.BeamLogsScroll, KinoChart: globalThis.BeamKinoChart, Resizer, PersistSize, PersistExplorer, DockSpacer, NavOverflow, NamespaceCombobox, FormCombobox, RunDialog, LogExport, Highlight, SourceEditor, ConsoleCompletion: globalThis.BeamConsoleCompletion, ReplConsole: globalThis.BeamReplConsole, NotebookFiles: globalThis.BeamNotebookFiles, CodeMirrorEditor: globalThis.BeamModuleEditor },
 });
 liveSocket.connect();
 window.liveSocket = liveSocket;

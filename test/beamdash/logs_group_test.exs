@@ -156,4 +156,28 @@ defmodule Beamdash.LogsGroupTest do
       assert [%{count: 1, id: "g-5"}] = Group.add([], e(5, "x"))
     end
   end
+
+  describe "with_key/1" do
+    test "stores the key an entry would get, and key/1 returns it without masking again" do
+      entry = e(3, "took 42 ms for user 7")
+      keyed = Group.with_key(entry)
+
+      assert keyed.group_key == Group.key(entry)
+      assert Group.key(keyed) == Group.key(entry)
+    end
+
+    test "a stored key is used as given" do
+      assert Group.key(%{group_key: :stored, message: "ignored"}) == :stored
+    end
+
+    test "grouping keyed entries gives the same rows as unkeyed ones" do
+      entries = for i <- 1..12, do: e(i, "took #{i * 3} ms for user #{rem(i, 3)}")
+      newest_first = Enum.reverse(entries)
+
+      summary = fn rows -> Enum.map(rows, &{&1.id, &1.key, &1.count, &1.ids}) end
+
+      assert summary.(Group.group(Enum.map(newest_first, &Group.with_key/1))) ==
+               summary.(Group.group(newest_first))
+    end
+  end
 end

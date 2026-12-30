@@ -6,9 +6,10 @@ defmodule BeamdashWeb.Connection do
   and cookie to offer in the form and a connection error. It handles the bar's `connect`
   and `disconnect` events on any tab.
 
-  Connection events still reach the page: the hook updates `@conn` and
-  lets `{:beamdash_target, _}` messages continue to the page's own
-  `handle_info/2`.
+  The page gets only its own connection's events, as `{:beamdash_target, _}`
+  messages, through its own `Beamdash.Target.subscribe/1`. The hook hears
+  every connection as `{:beamdash_target_event, _}` (`Target.subscribe_events/1`)
+  and updates `@conn` from them.
 
   `@conn.plugins` holds the active plugins (`Beamdash.Plugins.active/1`)
   for the nav's Plugins menu, updated on `{:beamdash_plugins, :changed}`.
@@ -72,6 +73,7 @@ defmodule BeamdashWeb.Connection do
           node: node,
           connections: listed(clusters.kube_clusters),
           info: nil,
+          info_ref: nil,
           node_input: if(node, do: Atom.to_string(node), else: last_node(direct["node"] || "")),
           cookie_input: direct["cookie"] || "",
           saved: saved,
@@ -125,7 +127,7 @@ defmodule BeamdashWeb.Connection do
     # A connection that is coming back (a reconnect is running) is waited for, as the tick does.
     if connected?(socket) and status != :connected and
          socket.assigns.conn.reconnecting == nil and
-         socket.view not in [BeamdashWeb.HomeLive, BeamdashWeb.SettingsLive],
+         socket.view not in [BeamdashWeb.SystemLive, BeamdashWeb.SettingsLive],
        do: {:halt, redirect(socket, to: "/")},
        else: {:cont, socket}
   end
@@ -547,19 +549,37 @@ defmodule BeamdashWeb.Connection do
 
   def handle_info(:beamdash_restore_saved_kube, socket), do: {:halt, socket}
 
+  def handle_info({:beamdash_conn_info, ref, result}, socket) do
+    conn = socket.assigns.conn
+
+    if conn[:info_ref] == ref do
+      case result do
+        {:ok, %{node: node} = info} when node == conn.node and conn.status == :connected ->
+          {:halt, update(socket, info_ref: nil, info: info)}
+
+        _ ->
+          {:halt, update(socket, info_ref: nil)}
+      end
+    else
+      {:halt, socket}
+    end
+  end
+
   def handle_info(:beamdash_conn_tick, socket) do
     Process.send_after(self(), :beamdash_conn_tick, @refresh_ms)
     {:halt, socket |> leave_if_all_lost() |> refresh()}
   end
 
-  # The event does not say which connection it is about, so the bar is
-  # worked out again from the connections.
-  def handle_info({:beamdash_target, {:connected, _node}}, socket) do
+  # The bar hears every connection (see subscribe_all/0), so these events do
+  # not say which connection they are about. The bar is worked out again from
+  # the connections. They are the bar's alone, so they stop here: pages have no
+  # clause for them.
+  def handle_info({:beamdash_target_event, {:connected, _node}}, socket) do
     socket = socket |> resolve() |> update(error: nil)
-    {:cont, refresh(socket)}
+    {:halt, refresh(socket)}
   end
 
-  def handle_info({:beamdash_target, {:disconnected, reason}}, socket) do
+  def handle_info({:beamdash_target_event, {:disconnected, reason}}, socket) do
     lost = socket.assigns.conn.node
     error = if reason == :nodedown, do: "Lost the connection to #{lost}."
     Connections.prune()
@@ -570,12 +590,20 @@ defmodule BeamdashWeb.Connection do
         do: socket,
         else: to_root(socket)
 
-    {:cont, socket}
+    {:halt, socket}
   end
 
+  # A page that shows every connection can define `connections_changed/1`.
   def handle_info({:beamdash_connections, :changed}, socket) do
     subscribe_all()
-    {:halt, resolve(socket)}
+    socket = resolve(socket)
+
+    socket =
+      if function_exported?(socket.view, :connections_changed, 1),
+        do: socket.view.connections_changed(socket),
+        else: socket
+
+    {:halt, socket}
   end
 
   # Broadcast on the "settings" topic, which `BeamdashWeb.Syntax` (mounted
@@ -750,9 +778,8 @@ defmodule BeamdashWeb.Connection do
     identity = batch_identity(first)
 
     cond do
-      Enum.any?(entries, &(batch_identity(&1) != identity)) ->
-        {:error,
-         "The checked connections run different applications. Connect each one on its own."}
+      other = Enum.find(entries, &(batch_identity(&1) != identity)) ->
+        {:error, mismatch_message(first, other)}
 
       length(entries) > 1 and identity == {:kubectl, ""} ->
         {:error, "A saved connection of unknown application is connected on its own."}
@@ -762,6 +789,27 @@ defmodule BeamdashWeb.Connection do
           :ok -> :ok
           {:error, reason} -> {:error, Format.error(reason)}
         end
+    end
+  end
+
+  # Names both entries that do not match, so the user can uncheck one of them. An
+  # entry with no recorded application is "an unknown application".
+  # The names can be equal: a direct node and a pod never count as the same application.
+  defp mismatch_message(first, other) do
+    if app_name(first) == app_name(other) do
+      "#{batch_label(first)} and #{batch_label(other)} both run #{app_name(first)}, but one " <>
+        "is a direct node and the other a Kubernetes pod. Connect each one on its own."
+    else
+      "The checked connections run different applications: #{batch_label(first)} runs " <>
+        "#{app_name(first)}, and #{batch_label(other)} runs #{app_name(other)}. " <>
+        "Uncheck one of them, or connect each one on its own."
+    end
+  end
+
+  defp app_name(entry) do
+    case batch_identity(entry) do
+      {_kind, ""} -> "an unknown application"
+      {_kind, app} -> app
     end
   end
 
@@ -883,6 +931,10 @@ defmodule BeamdashWeb.Connection do
       status: status,
       node: node,
       info: if(status == :connected and node == conn.node, do: conn.info),
+      info_ref:
+        if(status == :connected and node == conn.node and server == conn.server,
+          do: conn[:info_ref]
+        ),
       connections: listed(conn.kube_clusters),
       kube_target:
         if(status == :connected,
@@ -909,7 +961,9 @@ defmodule BeamdashWeb.Connection do
   defp disconnect_server(socket, _params), do: socket.assigns.conn.server
 
   defp subscribe_all do
-    Enum.each(Connections.list(), fn %{server: server} -> :ok = Target.subscribe(server) end)
+    Enum.each(Connections.list(), fn %{server: server} ->
+      :ok = Target.subscribe_events(server)
+    end)
   end
 
   # [] when the registry isn't there (it never breaks the bar)
@@ -959,16 +1013,32 @@ defmodule BeamdashWeb.Connection do
   # running. The root and Settings stay, as they do on mount.
   defp leave_if_all_lost(socket) do
     if Target.reconnecting(socket.assigns.conn.server) == nil and
-         socket.view not in [BeamdashWeb.HomeLive, BeamdashWeb.SettingsLive],
+         socket.view not in [BeamdashWeb.SystemLive, BeamdashWeb.SettingsLive],
        do: to_root(socket),
        else: socket
   end
 
-  defp refresh(%{assigns: %{conn: %{status: :connected} = conn}} = socket) do
-    case Target.node_info(conn.server) do
-      {:ok, info} -> update(socket, info: info)
-      {:error, _} -> socket
-    end
+  # A port-forward can take longer than the refresh interval. Never make the
+  # LiveView wait behind a node read or queue more than one read for this bar.
+  defp refresh(%{assigns: %{conn: %{info_ref: ref}}} = socket) when is_reference(ref), do: socket
+
+  defp refresh(%{assigns: %{conn: %{status: :connected, server: server}}} = socket) do
+    owner = self()
+    ref = make_ref()
+
+    {:ok, _} =
+      Task.start(fn ->
+        result =
+          try do
+            Target.node_info(server)
+          catch
+            :exit, _ -> {:error, :not_connected}
+          end
+
+        send(owner, {:beamdash_conn_info, ref, result})
+      end)
+
+    update(socket, info_ref: ref)
   end
 
   defp refresh(%{assigns: %{conn: %{status: :disconnected} = conn}} = socket),
@@ -1215,7 +1285,7 @@ defmodule BeamdashWeb.Connection do
            selected_node: Atom.to_string(info.node)
          )
          |> resolve()
-         |> refresh()
+         |> update(info: info)
          |> to_system(info.node)}
 
       {:error, reason} ->
@@ -1559,7 +1629,7 @@ defmodule BeamdashWeb.Connection do
     redirect(socket, to: "/connections/select?" <> URI.encode_query(params))
   end
 
-  defp to_root(%{view: BeamdashWeb.HomeLive} = socket), do: socket
+  defp to_root(%{view: BeamdashWeb.SystemLive} = socket), do: socket
   defp to_root(socket), do: push_navigate(socket, to: "/")
 
   defp update(socket, changes),

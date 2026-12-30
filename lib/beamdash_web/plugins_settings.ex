@@ -40,6 +40,7 @@ defmodule BeamdashWeb.PluginsSettings do
       plugins_server: server,
       plugins_dir: call(fn -> Plugins.dir(server) end, Build.plugins_dir()),
       plugin_spec: "",
+      plugin_settings_open: nil,
       plugin_install: nil,
       plugin_confirm_remove: nil,
       plugin_rebuilding: %{},
@@ -50,8 +51,26 @@ defmodule BeamdashWeb.PluginsSettings do
   end
 
   @doc "Reads the list again."
-  def refresh(socket),
-    do: assign(socket, plugins: call(fn -> Plugins.list(socket.assigns.plugins_server) end, []))
+  def refresh(socket) do
+    plugins = call(fn -> Plugins.list(socket.assigns.plugins_server) end, [])
+    open = socket.assigns[:plugin_settings_open]
+    assign(socket, plugins: plugins, plugin_settings_open: if(find(plugins, open), do: open))
+  end
+
+  def handle_event("plugin_settings", %{"app" => app}, socket) when is_binary(app) do
+    open = socket.assigns[:plugin_settings_open]
+
+    cond do
+      open == app ->
+        {:noreply, assign(socket, plugin_settings_open: nil)}
+
+      settings_view(find(socket.assigns.plugins, app)) ->
+        {:noreply, assign(socket, plugin_settings_open: app)}
+
+      true ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_event("plugin_add", %{"spec" => text}, socket) do
     text = String.trim(text)
@@ -204,6 +223,16 @@ defmodule BeamdashWeb.PluginsSettings do
 
   defp find(plugins, app), do: Enum.find(plugins, &(to_string(&1.app) == to_string(app)))
 
+  # Discover the marker on an installed module without executing plugin code
+  # in the Settings process. The browser only supplies the app name.
+  defp settings_view(%{plugin: %{}, modules: modules}) when is_list(modules) do
+    Enum.find(modules, fn mod ->
+      function_exported?(mod, :__beamdash_settings__, 0) and function_exported?(mod, :__live__, 0)
+    end)
+  end
+
+  defp settings_view(_), do: nil
+
   defp name(nil), do: nil
   defp name(%{plugin: %{name: name}}), do: name
   defp name(%{app: app}), do: to_string(app)
@@ -217,6 +246,8 @@ defmodule BeamdashWeb.PluginsSettings do
 
   ## The card
 
+  attr :parent_socket, :any, default: nil
+  attr :settings_open, :string, default: nil
   attr :plugins, :list, required: true, doc: "`Beamdash.Plugins.list/1`"
   attr :dir, :string, required: true, doc: "the plugins dir"
   attr :spec, :string, default: "", doc: "the text in the Add field"
@@ -234,6 +265,7 @@ defmodule BeamdashWeb.PluginsSettings do
     assigns =
       assign(assigns,
         examples: @examples,
+        settings_views: Map.new(assigns.plugins, &{&1.app, settings_view(&1)}),
         running:
           Map.new(assigns.rebuilding, fn {_ref, {action, app}} -> {to_string(app), action} end),
         installing: match?(%{result: nil}, assigns.install)
@@ -292,8 +324,7 @@ defmodule BeamdashWeb.PluginsSettings do
                 <%= if p.source == :path do %>
                   Only its compiled files in
                   <span class="mono">{Path.join(@dir, to_string(p.app))}</span>
-                  are deleted. Your folder <span class="mono">{p.resolved}</span>
-                  is not touched.
+                  are deleted. Your folder <span class="mono">{p.resolved}</span> is not touched.
                 <% else %>
                   This deletes <span class="mono">{Path.join(@dir, to_string(p.app))}</span>,
                   with the source beamdash fetched.
@@ -313,6 +344,18 @@ defmodule BeamdashWeb.PluginsSettings do
             </div>
           </div>
           <div :if={@confirm_remove != to_string(p.app)} class="plugin-row-actions">
+            <button
+              :if={@settings_views[p.app]}
+              id={"plugin-settings-toggle-#{p.app}"}
+              type="button"
+              class="secondary"
+              phx-click="plugin_settings"
+              phx-value-app={p.app}
+              aria-expanded={to_string(@settings_open == to_string(p.app))}
+              disabled={Map.has_key?(@running, to_string(p.app))}
+            >
+              Settings
+            </button>
             <button
               :if={p.source == :path}
               type="button"
@@ -336,6 +379,18 @@ defmodule BeamdashWeb.PluginsSettings do
             <button type="button" class="secondary" phx-click="plugin_remove" phx-value-app={p.app}>
               Remove
             </button>
+          </div>
+          <div
+            :if={
+              @settings_open == to_string(p.app) && @settings_views[p.app] &&
+                !@running[to_string(p.app)] && @parent_socket &&
+                Phoenix.LiveView.connected?(@parent_socket)
+            }
+            class="plugin-settings-panel"
+            role="region"
+            aria-label={"#{name(p)} settings"}
+          >
+            {live_render(@parent_socket, @settings_views[p.app], id: "plugin-settings-#{p.app}")}
           </div>
         </li>
       </ul>

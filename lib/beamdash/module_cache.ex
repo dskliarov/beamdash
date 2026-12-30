@@ -1,7 +1,7 @@
 defmodule Beamdash.ModuleCache do
   @moduledoc """
   The modules loaded on the target, as `Beamdash.Tracer.module_functions/2`
-  lists them, kept by `Beamdash.NodeCache`.
+  lists them. Fetched only when requested, then kept by `Beamdash.NodeCache`.
   """
 
   alias Beamdash.{NodeCache, Target, Tracer}
@@ -16,6 +16,7 @@ defmodule Beamdash.ModuleCache do
     NodeCache.start_link(
       name: Keyword.get(opts, :name, __MODULE__),
       target: Keyword.get(opts, :target, Target),
+      lazy: true,
       fetch: fn _node, timeout -> Tracer.module_functions(tracer, timeout) end
     )
   end

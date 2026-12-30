@@ -484,6 +484,6 @@ defmodule Beamdash.InsightsTest do
 
     assert html =~ "3 found"
     assert html =~ "jumped from about 0 messages"
-    assert html =~ ~s(href="/?pid=%3C0.502.0%3E")
+    assert html =~ ~s(href="/processes?pid=%3C0.502.0%3E")
   end
 end

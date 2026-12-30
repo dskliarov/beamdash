@@ -138,7 +138,6 @@ defmodule BeamdashWeb.LogsLive do
 
     if connected?(socket) do
       :ok = Target.subscribe(target)
-      :ok = Connections.subscribe()
       {:ok, socket |> refresh_sources() |> load_live() |> reset_rows()}
     else
       {:ok, socket}
@@ -301,7 +300,7 @@ defmodule BeamdashWeb.LogsLive do
               {:ids, "crashes of #{node.name}", MapSet.new(node.entry_ids)}
 
             _ ->
-              {:window, "crashes #{clock(incident.from)}–#{clock(incident.to)}",
+              {:window, window_label(incident.from, incident.to, socket.assigns.timezone),
                DateTime.add(incident.from, -@around_us, :microsecond),
                DateTime.add(incident.to, @around_us, :microsecond)}
           end
@@ -530,6 +529,7 @@ defmodule BeamdashWeb.LogsLive do
   def handle_async({:set_source, _}, _result, socket), do: {:noreply, socket}
 
   def handle_async(:previous, {:ok, {:ok, entries}}, %{assigns: %{view: :previous}} = socket) do
+    entries = Enum.map(entries, &Group.with_key/1)
     {:noreply, socket |> assign(previous: entries, previous_loading?: false) |> reset_rows()}
   end
 
@@ -752,11 +752,6 @@ defmodule BeamdashWeb.LogsLive do
   def handle_info({:beamdash_target, {:disconnected, _}}, socket),
     do: {:noreply, assign(socket, status: :disconnected, app_levels: nil, app_level_note: nil)}
 
-  def handle_info({:beamdash_connections, :changed}, socket) do
-    socket = socket |> refresh_sources() |> load_live()
-    {:noreply, if(socket.assigns.view == :live, do: reset_rows(socket), else: socket)}
-  end
-
   def handle_info(:rebuild_tree, socket),
     do: {:noreply, socket |> assign(tree_timer: nil) |> refresh_tree()}
 
@@ -768,7 +763,7 @@ defmodule BeamdashWeb.LogsLive do
   # node whose stream is gone keeps the entries the page already has.
   defp load_live(socket) do
     a = socket.assigns
-    ids = Map.new(a.entries, &{{&1.node, &1.logs_id}, &1.id})
+    ids = Map.new(a.entries, &{{&1.node, &1.logs_id}, &1})
 
     fresh =
       a.sources |> Enum.flat_map(&Logs.entries/1) |> Enum.sort_by(&sort_at/1, {:desc, DateTime})
@@ -787,7 +782,7 @@ defmodule BeamdashWeb.LogsLive do
   end
 
   # Page ids are numbered as entries arrive, so a row keeps its id when its
-  # Logs numbering changes; `ids` maps (node, Logs id) to the id already given.
+  # Logs numbering changes; `ids` maps (node, Logs id) to the entry already numbered.
   # `entries` are newest first; ids rise with arrival, so they are given oldest first
   defp number(entries, ids, next_id) do
     {numbered, next} =
@@ -795,13 +790,25 @@ defmodule BeamdashWeb.LogsLive do
       |> Enum.reverse()
       |> Enum.map_reduce(next_id, fn entry, next ->
         case Map.fetch(ids, {entry.node, entry.id}) do
-          {:ok, id} -> {Map.merge(entry, %{logs_id: entry.id, id: id}), next}
-          :error -> {Map.merge(entry, %{logs_id: entry.id, id: next}), next + 1}
+          {:ok, old} ->
+            {entry |> Map.merge(%{logs_id: entry.id, id: old.id}) |> keyed(old), next}
+
+          :error ->
+            {entry |> Map.merge(%{logs_id: entry.id, id: next}) |> Group.with_key(), next + 1}
         end
       end)
 
     {Enum.reverse(numbered), next}
   end
+
+  # The grouping key is costly, and a reload mostly reads lines the page already has.
+  defp keyed(
+         %{message: message, level: level, where: where} = entry,
+         %{message: message, level: level, where: where, group_key: key}
+       ),
+       do: Map.put(entry, :group_key, key)
+
+  defp keyed(entry, _old), do: Group.with_key(entry)
 
   defp newest_of(entries) do
     Enum.reduce(entries, %{}, fn e, acc ->
@@ -1021,6 +1028,39 @@ defmodule BeamdashWeb.LogsLive do
     |> assign(open: MapSet.new())
     |> reset_rows()
   end
+
+  # Called by BeamdashWeb.Connection when a connection is added or removed: the
+  # page merges the lines of every connected node.
+  # A paused page only follows the new sources: Resume reads their lines.
+  def connections_changed(socket) do
+    socket = refresh_sources(socket)
+
+    if socket.assigns.paused? do
+      socket
+    else
+      socket = load_live(socket)
+      if socket.assigns.view == :live, do: reset_rows(socket), else: socket
+    end
+  end
+
+  # Called by BeamdashWeb.Syntax when the time zone changes: the rows show times.
+  def timezone_changed(socket), do: socket |> relabel_window() |> reset_rows()
+
+  # The crash window's chip names its times, so it is written again for the new zone.
+  defp relabel_window(%{assigns: %{scope: {:window, _, from, to}, timezone: zone}} = socket) do
+    label =
+      window_label(
+        DateTime.add(from, @around_us, :microsecond),
+        DateTime.add(to, -@around_us, :microsecond),
+        zone
+      )
+
+    assign(socket, scope: {:window, label, from, to})
+  end
+
+  defp relabel_window(socket), do: socket
+
+  defp window_label(from, to, zone), do: "crashes #{clock(from, zone)}–#{clock(to, zone)}"
 
   # Rebuilds the stream from the current view's entries.
   defp reset_rows(socket) do
@@ -1306,6 +1346,7 @@ defmodule BeamdashWeb.LogsLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected and @total == 0 and @view == :live} class="help">
@@ -1403,13 +1444,13 @@ defmodule BeamdashWeb.LogsLive do
             aria-label="Remove pattern filter"
             title="Remove"
           >
-            ✕
+            ×
           </button>
         </span>
         <span :if={@scope} class="chip">
           {scope_label(@scope)}
           <button type="button" phx-click="clear_scope" aria-label="Remove tree filter" title="Remove">
-            ✕
+            ×
           </button>
         </span>
         <label
@@ -1491,10 +1532,10 @@ defmodule BeamdashWeb.LogsLive do
         source={@info.source}
       />
 
-      <p :if={@view == :previous and @previous_loading?} class="muted">
+      <p :if={@view == :previous and @previous_loading?} class="muted" role="status">
         Loading previous container…
       </p>
-      <p :if={@view == :previous and @previous_error} class="error">{@previous_error}</p>
+      <p :if={@view == :previous and @previous_error} class="error" role="alert">{@previous_error}</p>
 
       <p :if={@min_level && @no_level > 0} class="muted small">
         {@no_level} of {@total} lines have no level that could be read from their format, so a level filter hides them.
@@ -1508,16 +1549,18 @@ defmodule BeamdashWeb.LogsLive do
       <BeamdashWeb.LogsTable.table
         :if={@tab == :lines}
         rows={@streams.rows}
+        timezone={@timezone}
         filter={@filter}
         node={if @status == :connected, do: @node}
         origins={if length(@nodes) > 1, do: @colors}
         term_view={@term_view}
       />
 
-      <.crashes :if={@tab == :crashes} incidents={@cascades} />
+      <.crashes :if={@tab == :crashes} incidents={@cascades} timezone={@timezone} />
 
       <.tree
         :if={@tab == :tree}
+        timezone={@timezone}
         tree={@tree}
         open={tree_open(assigns)}
         detail={@tree_detail}
@@ -1628,6 +1671,8 @@ defmodule BeamdashWeb.LogsLive do
   attr :group_keys, :list, default: []
   attr :checked, :list, default: []
 
+  attr :timezone, :string, required: true
+
   defp tree(assigns) do
     assigns =
       assign(assigns,
@@ -1640,9 +1685,11 @@ defmodule BeamdashWeb.LogsLive do
         <span :if={@tree} class="muted small" role="status">
           {summary(@tree)}
           <span :if={@tree.window}>
-            · {clock(elem(@tree.window, 0))}–{clock(elem(@tree.window, 1))} UTC
+            · {clock(elem(@tree.window, 0), @timezone)}–{clock(elem(@tree.window, 1), @timezone)} {Beamdash.Clock.label(
+              @timezone
+            )}
           </span><span :if={@tree.new > 0}> · <span class="badge badge-new">{@tree.new} new</span>
-          since {clock(@since)}</span>
+          since {clock(@since, @timezone)}</span>
         </span>
         <span class="logs-tree-actions">
           <button type="button" class="secondary small-btn" phx-click="tree_expand_all">
@@ -1743,7 +1790,7 @@ defmodule BeamdashWeb.LogsLive do
               <td>
                 <span class="spark mono" aria-hidden="true">{Tree.spark_text(row.node.spark)}</span>
               </td>
-              <td class="small muted">{row.node.last_at && clock(row.node.last_at)}</td>
+              <td class="small muted">{row.node.last_at && clock(row.node.last_at, @timezone)}</td>
               <td>
                 <button
                   type="button"
@@ -1836,6 +1883,8 @@ defmodule BeamdashWeb.LogsLive do
 
   attr :incidents, :list, required: true
 
+  attr :timezone, :string, required: true
+
   defp crashes(assigns) do
     assigns =
       assign(assigns,
@@ -1862,8 +1911,8 @@ defmodule BeamdashWeb.LogsLive do
       <article :for={inc <- @shown} id={"incident-" <> inc.id} class="insights-card cascade">
         <div class="section-head">
           <h3 class="cascade-title">
-            {clock(inc.from)}<span :if={inc.to != inc.from}>–{clock(inc.to)}</span>
-            UTC · {count(inc.crashes, "crash", "crashes")} of {count(
+            {clock(inc.from, @timezone)}<span :if={inc.to != inc.from}>–{clock(inc.to, @timezone)}</span>
+            {Beamdash.Clock.label(@timezone)} · {count(inc.crashes, "crash", "crashes")} of {count(
               inc.processes,
               "process",
               "processes"
@@ -1932,8 +1981,8 @@ defmodule BeamdashWeb.LogsLive do
   defp count(1, one, _many), do: "1 #{one}"
   defp count(n, _one, many), do: "#{n} #{many}"
 
-  defp clock(nil), do: ""
-  defp clock(%DateTime{} = at), do: Calendar.strftime(at, "%H:%M:%S")
+  defp clock(nil, _zone), do: ""
+  defp clock(%DateTime{} = at, zone), do: Beamdash.Clock.clock(at, zone)
 
   defp level_value(nil), do: ""
   defp level_value(level), do: Atom.to_string(level)
