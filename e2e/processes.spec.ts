@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { execSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 
@@ -8,9 +9,20 @@ import { hostname } from "node:os";
 const NODE = process.env.FIXTURE_NODE ?? `beamdash_fixture@${hostname().split(".")[0]}`;
 const COOKIE = process.env.FIXTURE_COOKIE ?? "beamdash_test_cookie";
 
+// Skipped when no fixture node is up, so the ordinary UI run (scripts/harness/verify.sh) does not need one.
+function fixtureUp() {
+  if (process.env.FIXTURE_NODE) return true;
+  try {
+    return execSync("epmd -names", { stdio: ["ignore", "pipe", "ignore"] }).toString().includes("name beamdash_fixture at ");
+  } catch {
+    return false;
+  }
+}
+
 for (const [label, width] of [["desktop", 1280], ["mobile", 375]] as const) {
   test(`Processes page connected at ${label}`, async ({ page }, testInfo) => {
     test.setTimeout(240_000);
+    test.skip(!fixtureUp(), "needs the fixture node running, or FIXTURE_NODE set");
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
     page.on("console", (m) => {
@@ -49,7 +61,7 @@ for (const [label, width] of [["desktop", 1280], ["mobile", 375]] as const) {
       };
     });
     mkdirSync("test-results/processes", { recursive: true });
-    writeFileSync(`test-results/processes/${label}-measure.json`, JSON.stringify(measure, null, 2));
+    writeFileSync(`test-results/processes/${testInfo.project.name}-${label}-measure.json`, JSON.stringify(measure, null, 2));
 
     const small = await page
       .locator("button, a[href], [role=button], input, select, textarea")
@@ -68,8 +80,8 @@ for (const [label, width] of [["desktop", 1280], ["mobile", 375]] as const) {
 
     mkdirSync("test-results/processes", { recursive: true });
     const png = await page.screenshot({ fullPage: true });
-    writeFileSync(`test-results/processes/${label}.png`, png);
-    writeFileSync(`test-results/processes/${label}-small-controls.json`, JSON.stringify(small, null, 2));
+    writeFileSync(`test-results/processes/${testInfo.project.name}-${label}.png`, png);
+    writeFileSync(`test-results/processes/${testInfo.project.name}-${label}-small-controls.json`, JSON.stringify(small, null, 2));
     expect(errors, errors.join("\n")).toEqual([]);
   });
 }

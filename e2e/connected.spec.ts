@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { execSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 
@@ -7,6 +8,16 @@ import { hostname } from "node:os";
 // then records which side-stripe rows are present and their computed box-shadow.
 const NODE = process.env.FIXTURE_NODE ?? `beamdash_fixture@${hostname().split(".")[0]}`;
 const COOKIE = process.env.FIXTURE_COOKIE ?? "beamdash_test_cookie";
+
+// Skipped when no fixture node is up, so the ordinary UI run (scripts/harness/verify.sh) does not need one.
+function fixtureUp() {
+  if (process.env.FIXTURE_NODE) return true;
+  try {
+    return execSync("epmd -names", { stdio: ["ignore", "pipe", "ignore"] }).toString().includes("name beamdash_fixture at ");
+  } catch {
+    return false;
+  }
+}
 
 const PAGES = ["/", "/processes", "/load", "/apps", "/memory", "/logs"];
 const STRIPE_SELECTORS = [
@@ -18,6 +29,7 @@ const STRIPE_SELECTORS = [
 
 test("connect to fixture node and record stripe states", async ({ page }, testInfo) => {
   test.setTimeout(240_000);
+  test.skip(!fixtureUp(), "needs the fixture node running, or FIXTURE_NODE set");
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
@@ -58,6 +70,6 @@ test("connect to fixture node and record stripe states", async ({ page }, testIn
   }
 
   mkdirSync("test-results/connected", { recursive: true });
-  writeFileSync("test-results/connected/stripes.json", JSON.stringify(report, null, 2));
+  writeFileSync(`test-results/connected/stripes-${testInfo.project.name}.json`, JSON.stringify(report, null, 2));
   expect(errors, errors.join("\n")).toEqual([]);
 });

@@ -42,7 +42,7 @@ for (const width of WIDTHS) {
 
       mkdirSync("test-results/responsive", { recursive: true });
       writeFileSync(
-        `test-results/responsive/${path.replace(/\//g, "_") || "root"}-${width}.json`,
+        `test-results/responsive/${testInfo.project.name}-${path.replace(/\//g, "_") || "root"}-${width}.json`,
         JSON.stringify({ total: controls.length, under44: small }, null, 2),
       );
       await testInfo.attach(`${path.replace(/\//g, "_") || "root"}-${width}-controls.json`, {
@@ -50,7 +50,7 @@ for (const width of WIDTHS) {
         contentType: "application/json",
       });
       const png = await page.screenshot({ fullPage: true });
-      writeFileSync(`test-results/responsive/${path.replace(/\//g, "_") || "root"}-${width}.png`, png);
+      writeFileSync(`test-results/responsive/${testInfo.project.name}-${path.replace(/\//g, "_") || "root"}-${width}.png`, png);
       await testInfo.attach(`${path.replace(/\//g, "_") || "root"}-${width}.png`, {
         body: png,
         contentType: "image/png",

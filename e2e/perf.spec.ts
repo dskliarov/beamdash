@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 
 // Measures each route's shell: navigation timing, transferred JS/CSS bytes, DOM
 // size. No node is connected, so this measures the page shell, not connected
-// content. Writes test-results/perf/<label>.json for before/after comparison.
+// content. Writes test-results/perf/<label>-<project>.json for before/after comparison.
 const LABEL = process.env.PERF_LABEL ?? "run";
 const ROUTES = [
   "/",
@@ -28,7 +28,7 @@ const ROUTES = [
   "/settings",
 ];
 
-test("measure route shells", async ({ browser }) => {
+test("measure route shells", async ({ browser }, testInfo) => {
   test.setTimeout(600_000);
   const results: Record<string, unknown> = {};
 
@@ -90,5 +90,5 @@ test("measure route shells", async ({ browser }) => {
   }
 
   mkdirSync("test-results/perf", { recursive: true });
-  writeFileSync(`test-results/perf/${LABEL}.json`, JSON.stringify(results, null, 2));
+  writeFileSync(`test-results/perf/${LABEL}-${testInfo.project.name}.json`, JSON.stringify(results, null, 2));
 });
