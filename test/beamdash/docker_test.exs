@@ -4,6 +4,7 @@ defmodule Beamdash.DockerTest do
   use ExUnit.Case, async: false
 
   alias Beamdash.{Docker, EpmdRoutes}
+  alias Beamdash.Test.Fixture
 
   @release_beam "/app/erts-17.1.1/bin/beam.smp -fnu -- -root /app -bindir /app/erts-17.1.1/bin " <>
                   "-progname erl -- -home /app -- -noshell -s elixir start_cli -mode embedded " <>
@@ -177,8 +178,10 @@ defmodule Beamdash.DockerTest do
       parent = self()
       progress = fn label, command -> send(parent, {:step, label, command}) end
 
-      assert {:ok, %{node: ^node, cookie: :"local-cookie", route: %Docker.Route{node: ^node}}} =
+      assert {:ok, %{node: ^node, cookie: :"local-cookie", route: route}} =
                Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd, progress: progress)
+
+      assert %Docker.Route{node: ^node, address: {127, 0, 0, 1}, port: 45_695} = route
 
       assert EpmdRoutes.get(node) == {{127, 0, 0, 1}, 45_695}
       assert_received {:step, "Reading the node name from the container", "docker top " <> _}
@@ -191,8 +194,51 @@ defmodule Beamdash.DockerTest do
                  :inet
                )
 
-      :ok = Docker.close(%Docker.Route{node: node})
+      :ok = Docker.close(route)
       assert EpmdRoutes.get(node) == nil
+    end
+
+    test "refuses a node that is already connected, without touching its route" do
+      {peer, node} = Fixture.start_peer()
+      on_exit(fn -> Fixture.stop_peer(peer) end)
+      true = Node.set_cookie(node, String.to_atom(Fixture.cookie()))
+      true = Node.connect(node)
+      [short, _host] = node |> Atom.to_string() |> String.split("@", parts: 2)
+      epmd = fake_epmd([{short, 45_700}])
+      beam = "/app/erts/bin/beam.smp -- -setcookie local-cookie -name #{node}"
+
+      exec = fn
+        ["top", "pace-keeper-1" | _] -> top([beam])
+        ["inspect", "--type", "container", "pace-keeper-1"] -> inspect_json()
+      end
+
+      # the existing connection's route, which a refused connect must not touch
+      :ok = EpmdRoutes.put(node, {10, 9, 9, 9}, 45_696)
+      on_exit(fn -> EpmdRoutes.delete(node) end)
+
+      assert {:error, {:already_connected, ^node}} =
+               Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd)
+
+      assert EpmdRoutes.get(node) == {{10, 9, 9, 9}, 45_696}
+    end
+
+    test "closing a connection leaves a newer route to the same node alone" do
+      node = :"pace_keeper@pace-keeper-1.pace-keeper.local"
+      on_exit(fn -> EpmdRoutes.delete(node) end)
+      epmd = fake_epmd([{"pace_keeper", 45_695}])
+
+      exec = fn
+        ["top", "pace-keeper-1" | _] -> top([@release_beam])
+        ["inspect", "--type", "container", "pace-keeper-1"] -> inspect_json()
+      end
+
+      {:ok, %{route: old}} = Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd)
+
+      # a newer route to the same node, to another address, made meanwhile
+      :ok = EpmdRoutes.put(node, {10, 9, 9, 9}, 45_696)
+
+      :ok = Docker.close(old)
+      assert EpmdRoutes.get(node) == {{10, 9, 9, 9}, 45_696}
     end
 
     test "takes the cookie from RELEASE_COOKIE, then from the .erlang.cookie in the node's home" do

@@ -79,11 +79,22 @@ defmodule Beamdash.EpmdRoutes do
   def dist_port(address, epmd_port, short_name) do
     with {:ok, sock} <-
            :gen_tcp.connect(address, epmd_port, [:binary, active: false, packet: 0], 5_000),
-         :ok <- :gen_tcp.send(sock, <<1::16, ?n>>),
-         {:ok, resp} <- recv_all(sock, <<>>) do
+         {:ok, resp} <- request_names(sock) do
       parse_names(resp, short_name)
     else
       {:error, reason} -> {:error, {:epmd_discovery_failed, reason}}
+    end
+  end
+
+  # Sends the request and reads the reply; the socket is closed either way.
+  defp request_names(sock) do
+    case :gen_tcp.send(sock, <<1::16, ?n>>) do
+      :ok ->
+        recv_all(sock, <<>>)
+
+      {:error, reason} ->
+        :gen_tcp.close(sock)
+        {:error, reason}
     end
   end
 

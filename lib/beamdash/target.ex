@@ -742,8 +742,8 @@ defmodule Beamdash.Target do
   defp saved_pod_unavailable(ok), do: ok
 
   # a second tunnel to a node already connected here would share its link, so
-  # refuse it. A Docker connect is refused too, but its route is left alone:
-  # it is the very route the existing connection to that node was made with.
+  # refuse it. A Docker connect is refused before it writes its route (see
+  # Beamdash.Docker.connect/2), so an existing connection's route is kept.
   defp refuse_connected({:ok, %{node: node} = found} = result) do
     if node in Node.list(:connected) do
       close_tunnel(found[:tunnel])

@@ -500,7 +500,8 @@ defmodule BeamdashWeb.Connection do
     end
   end
 
-  def handle_event("list_docker", _params, socket), do: {:halt, list_docker(socket)}
+  def handle_event("list_docker", _params, socket),
+    do: {:halt, socket |> update(error: nil) |> list_docker()}
 
   def handle_event("select_docker_container", %{"container" => container}, socket) do
     if listed_container?(socket, container),
@@ -609,7 +610,7 @@ defmodule BeamdashWeb.Connection do
         {:error, reason} ->
           {:halt,
            update(socket,
-             docker_nodes: [],
+             docker_nodes: nil,
              docker_listing: false,
              docker_ref: nil,
              error: Format.error(reason)
@@ -1160,7 +1161,14 @@ defmodule BeamdashWeb.Connection do
 
     socket =
       if switched?,
-        do: update(socket, kube_restore_ref: nil, kube_pods_listing: false, kube_progress: nil),
+        do:
+          update(socket,
+            kube_restore_ref: nil,
+            kube_pods_listing: false,
+            kube_progress: nil,
+            docker_ref: nil,
+            docker_listing: false
+          ),
         else: socket
 
     cond do

@@ -64,15 +64,13 @@ defmodule Beamdash.Docker do
     @moduledoc false
     # What `Beamdash.Target` holds on to for a Docker connection, the way it
     # holds a `Beamdash.Kubectl.Tunnel` for a kubectl one: the node whose
-    # route `Beamdash.Docker.close/1` removes.
-    defstruct [:node]
+    # route `Beamdash.Docker.close/1` removes, and the `{address, port}` it
+    # was routed to, so that only that route is removed.
+    defstruct [:node, :address, :port]
   end
 
   @typedoc "A container with a distributed BEAM in it, as `list_nodes/1` lists it."
   @type listed :: %{container: String.t(), image: String.t(), node: node()}
-
-  @doc "True when the `docker` CLI is on PATH."
-  def available?, do: System.find_executable("docker") != nil
 
   @doc """
   The running containers that have a distributed Erlang or Elixir node in
@@ -121,9 +119,9 @@ defmodule Beamdash.Docker do
   end
 
   @doc """
-  The node running in `container`: the same entry `list_nodes/1` gives for
-  it. Used when connecting to a saved container, which may have been
-  recreated with a different node name since.
+  The container running `node`, found among the containers running now
+  (`list_nodes/1`). Used when switching to a peer node
+  (`Beamdash.Target.switch/2`), which has no container of its own yet.
   """
   @spec find_container(node(), (list(String.t()) -> {binary(), integer()})) ::
           {:ok, String.t()} | {:error, term()}
@@ -186,10 +184,18 @@ defmodule Beamdash.Docker do
          :ok <- step(progress, "Reading the node's distribution port from EPMD"),
          {:ok, port} <- reach(container, address, epmd_port, short_name) do
       cookie = cookie(flags, info, container, reported.("Reading the cookie from the container"))
+
+      # Checked before the route is written: a route to a node that is already
+      # connected would redirect that node's own address too (see EpmdRoutes).
+      if node in Node.list(:connected), do: throw({:already_connected, node})
+
       :ok = EpmdRoutes.put(node, address, port)
-      {:ok, %{node: node, cookie: cookie, route: %Route{node: node}}}
+
+      {:ok,
+       %{node: node, cookie: cookie, route: %Route{node: node, address: address, port: port}}}
     end
   catch
+    {:already_connected, node} -> {:error, {:already_connected, node}}
     kind, reason -> {:error, {:docker_failed, {kind, reason}}}
   end
 
@@ -198,10 +204,15 @@ defmodule Beamdash.Docker do
     :ok
   end
 
-  @doc "Forgets the route `connect/2` made. Safe to call more than once."
+  @doc """
+  Forgets the route `connect/2` made, unless a newer one replaced it. Safe to
+  call more than once.
+  """
   @spec close(%Route{} | nil) :: :ok
   def close(nil), do: :ok
-  def close(%Route{node: node}), do: EpmdRoutes.delete(node)
+
+  def close(%Route{node: node, address: address, port: port}),
+    do: EpmdRoutes.delete(node, {address, port})
 
   # The EPMD lookup is the first time we touch the container over the
   # network, so a failure here is where an unroutable container IP shows up

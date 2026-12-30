@@ -215,6 +215,29 @@ defmodule Beamdash.ConnectionBarTest do
     assert unchanged.assigns.conn.docker_container == "pk-1"
   end
 
+  test "a failed Docker listing shows its error, not an empty list" do
+    conn = Map.merge(socket().assigns.conn, %{docker_ref: make_ref(), docker_listing: true})
+    socket = Phoenix.Component.assign(socket(), :conn, conn)
+
+    failed =
+      {:beamdash_docker_listed, conn.docker_ref, {:error, {:docker_failed, {1, "no daemon"}}}}
+
+    assert {:halt, socket} = Connection.handle_info(failed, socket)
+    assert socket.assigns.conn.docker_nodes == nil
+    assert socket.assigns.conn.docker_listing == false
+    assert socket.assigns.conn.error =~ "no daemon"
+  end
+
+  test "Refresh clears an earlier Docker listing error and lists again" do
+    conn = Map.merge(socket().assigns.conn, %{method: :docker, error: "old failure"})
+    socket = Phoenix.Component.assign(socket(), :conn, conn)
+
+    assert {:halt, socket} = Connection.handle_event("list_docker", %{}, socket)
+    assert socket.assigns.conn.error == nil
+    assert socket.assigns.conn.docker_listing == true
+    assert is_reference(socket.assigns.conn.docker_ref)
+  end
+
   test "a Docker listing that is not the latest one is dropped" do
     conn = Map.merge(socket().assigns.conn, %{docker_ref: make_ref(), docker_nodes: nil})
     socket = Phoenix.Component.assign(socket(), :conn, conn)
