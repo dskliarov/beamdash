@@ -293,6 +293,9 @@ defmodule Beamdash.Format do
       "#{node} is already connected from another container or pod, which has the same " <>
         "node name. Disconnect that one first."
 
+  def error({:already_connecting, node}),
+    do: "#{node} is already being connected from another attempt."
+
   def error({:container_not_found, node}),
     do: "No running Docker container has the node #{node} in it."
 

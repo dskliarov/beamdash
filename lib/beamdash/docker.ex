@@ -210,14 +210,18 @@ defmodule Beamdash.Docker do
   # again is `:already_connected`, so the existing connection is selected.
   defp reserve(node, address, port) do
     result =
-      EpmdRoutes.claim(node, address, port, fn current, live? ->
+      EpmdRoutes.claim(node, address, port, :docker, fn current, live?, owner_kind ->
         connected? = node in Node.list(:connected)
+        mine? = current == {address, port}
 
         cond do
           # a node of this name is up: the same container (or one with no
           # route, connected some other way) is the existing connection
+          connected? and owner_kind == :kubectl -> {:error, {:node_name_in_use, node}}
           connected? and current in [nil, {address, port}] -> {:error, {:already_connected, node}}
           connected? -> {:error, {:node_name_in_use, node}}
+          # the same container is already being connected by another connect
+          mine? and live? -> {:error, {:already_connecting, node}}
           current in [nil, {address, port}] -> :ok
           # a route another connect is still making: the name is taken
           live? -> {:error, {:node_name_in_use, node}}

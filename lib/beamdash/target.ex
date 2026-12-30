@@ -557,7 +557,10 @@ defmodule Beamdash.Target do
 
       {:ok, _} =
         Task.start(fn ->
-          send(owner, {:reconnect_result, ref, establish(r.params, owner, &no_progress/2, nil)})
+          deliver(
+            owner,
+            {:reconnect_result, ref, establish(r.params, owner, &no_progress/2, nil)}
+          )
         end)
 
       {:noreply, state}
@@ -652,15 +655,8 @@ defmodule Beamdash.Target do
         known: known
       )
 
-    case refuse_connected(kubectl) do
+    case refuse_connected(kubectl) |> abandon_if_gone(owner) do
       {:ok, %{node: node, cookie: cookie, tunnel: tunnel}} ->
-        if owner != self() do
-          for port <- [tunnel.epmd_port, tunnel.dist_port] do
-            Port.connect(port, owner)
-            Process.unlink(port)
-          end
-        end
-
         progress.("Connecting to #{node}", nil)
 
         case attach_safely(node, cookie) do
@@ -770,7 +766,7 @@ defmodule Beamdash.Target do
 
     {:ok, pid} =
       Task.start(fn ->
-        send(owner, {:connect_result, ref, establish(params, owner, progress, known)})
+        deliver(owner, {:connect_result, ref, establish(params, owner, progress, known)})
       end)
 
     pending = %{ref: ref, from: from, pid: pid, monitor: Process.monitor(pid), cancelled: false}
@@ -778,6 +774,61 @@ defmodule Beamdash.Target do
   end
 
   defp no_progress(_label, _command), do: :ok
+
+  # Hands a connect's result to its Target. The Target can have been stopped
+  # while the connect ran (pruned or discarded), and then nothing takes the
+  # result: the node and its route are undone here, so they don't stay up.
+  defp deliver(owner, message) do
+    if Process.alive?(owner),
+      do: send(owner, message),
+      else: undo_connection(elem(message, 2))
+  end
+
+  # A direct connection is left connected: nothing here can tell whether
+  # another Target has the node now. A Docker or kubectl node is only ever held by the
+  # connection that made its route, so it is safe to drop.
+  defp undo_connection({:ok, %{node: node, tunnel: tunnel}}) when tunnel != nil do
+    Node.disconnect(node)
+    close_tunnel(tunnel)
+  end
+
+  defp undo_connection(_), do: :ok
+
+  # The Target can be stopped while its tunnel was being opened. Then nothing
+  # takes the tunnel over, so it is closed here instead of handed over.
+  # The ports are handed over to the Target here, so that they outlive the
+  # connect task. If the Target is gone, or a forward already died, nothing
+  # can take the tunnel over, so it is closed instead.
+  defp abandon_if_gone({:ok, %{tunnel: tunnel}} = result, owner) do
+    cond do
+      owner == self() ->
+        result
+
+      not Process.alive?(owner) ->
+        close_tunnel(tunnel)
+        {:error, :cancelled}
+
+      hand_over(tunnel, owner) == :ok ->
+        result
+
+      true ->
+        close_tunnel(tunnel)
+        {:error, :tunnel_failed}
+    end
+  end
+
+  defp abandon_if_gone(error, _owner), do: error
+
+  defp hand_over(tunnel, owner) do
+    for port <- [tunnel.epmd_port, tunnel.dist_port] do
+      Port.connect(port, owner)
+      Process.unlink(port)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :error
+  end
 
   # What a connection opened to reach its node: a kubectl tunnel, a Docker
   # route, or nil for a direct one.

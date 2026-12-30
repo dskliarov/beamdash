@@ -52,7 +52,7 @@ defmodule Beamdash.Kubectl do
 
   defmodule Tunnel do
     @moduledoc false
-    defstruct [:epmd_port, :dist_port, :node, :dist_local]
+    defstruct [:epmd_port, :dist_port, :node, :dist_local, :epmd_os_pid, :dist_os_pid]
   end
 
   @doc """
@@ -554,10 +554,24 @@ defmodule Beamdash.Kubectl do
         {:ok, {dist_local, dist_forward}} ->
           # refused, like a Docker one, while another live connection has this name
           claim =
-            Beamdash.EpmdRoutes.claim(node, {127, 0, 0, 1}, dist_local, fn current, live? ->
-              if current == nil or not live?,
-                do: :ok,
-                else: {:error, {:node_name_in_use, node}}
+            Beamdash.EpmdRoutes.claim(node, {127, 0, 0, 1}, dist_local, :kubectl, fn
+              _current, live?, :docker ->
+                if live? or node in Node.list(:connected),
+                  do: {:error, {:node_name_in_use, node}},
+                  else: :ok
+
+              current, live?, _kind ->
+                cond do
+                  # the node is up: this pod's own connection (or a same-named node)
+                  node in Node.list(:connected) and current != nil ->
+                    {:error, {:already_connected, node}}
+
+                  live? ->
+                    {:error, {:node_name_in_use, node}}
+
+                  true ->
+                    :ok
+                end
             end)
 
           case claim do
@@ -570,7 +584,9 @@ defmodule Beamdash.Kubectl do
                    epmd_port: epmd_forward,
                    dist_port: dist_forward,
                    node: node,
-                   dist_local: dist_local
+                   dist_local: dist_local,
+                   epmd_os_pid: port_os_pid(epmd_forward),
+                   dist_os_pid: port_os_pid(dist_forward)
                  }
                }}
 
@@ -620,9 +636,11 @@ defmodule Beamdash.Kubectl do
   @spec close(%Tunnel{} | nil) :: :ok
   def close(nil), do: :ok
 
-  def close(%Tunnel{epmd_port: epmd_port, dist_port: dist_port, node: node, dist_local: local}) do
-    close_port_forward(epmd_port)
-    close_port_forward(dist_port)
+  def close(%Tunnel{} = tunnel) do
+    close_port_forward(tunnel.epmd_port, tunnel.epmd_os_pid)
+    close_port_forward(tunnel.dist_port, tunnel.dist_os_pid)
+    node = tunnel.node
+    local = tunnel.dist_local
     # A newer tunnel to the same node may have replaced our route by now, so
     # we only forget the route if it is still the one this tunnel made.
     Beamdash.EpmdRoutes.delete(node, {{127, 0, 0, 1}, local})
@@ -741,15 +759,40 @@ defmodule Beamdash.Kubectl do
     end
   end
 
-  defp close_port_forward(port) do
-    case Port.info(port, :os_pid) do
-      {:os_pid, os_pid} -> System.cmd("kill", [Integer.to_string(os_pid)], stderr_to_stdout: true)
+  # The OS pid is kept on the tunnel: once the Target that owns the port has
+  # stopped, the port is gone and its pid can no longer be read from it.
+  defp close_port_forward(port, os_pid \\ nil) do
+    case port_os_pid(port) || recorded_forward_pid(os_pid) do
       nil -> :ok
+      pid -> System.cmd("kill", [Integer.to_string(pid)], stderr_to_stdout: true)
     end
 
     Port.close(port)
   catch
     :error, :badarg -> :ok
+  end
+
+  defp port_os_pid(port) when is_port(port) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, os_pid} -> os_pid
+      nil -> nil
+    end
+  end
+
+  defp port_os_pid(_not_a_port), do: nil
+
+  # The pid recorded for a forward whose port is gone. The process may have
+  # exited and its pid been reused, so it is signalled only while it still
+  # runs a kubectl port-forward.
+  defp recorded_forward_pid(nil), do: nil
+
+  defp recorded_forward_pid(os_pid) do
+    case System.cmd("ps", ["-p", Integer.to_string(os_pid), "-o", "command="],
+           stderr_to_stdout: true
+         ) do
+      {command, 0} -> if command =~ "port-forward", do: os_pid
+      _ -> nil
+    end
   end
 
   ## Helpers

@@ -272,12 +272,29 @@ defmodule Beamdash.DockerTest do
 
       # another container (or pod) already routed under this name, from a live
       # connect (this test process stands in for it)
-      :ok = EpmdRoutes.claim(node, {10, 9, 9, 9}, 45_696, fn _, _ -> :ok end)
+      :ok = EpmdRoutes.claim(node, {10, 9, 9, 9}, 45_696, :docker, fn _, _, _ -> :ok end)
 
       assert {:error, {:node_name_in_use, ^node}} =
                Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd)
 
       assert EpmdRoutes.get(node) == {{10, 9, 9, 9}, 45_696}
+    end
+
+    test "a second connect to a container that is still being connected is refused" do
+      node = :"pace_keeper@pace-keeper-1.pace-keeper.local"
+      on_exit(fn -> EpmdRoutes.delete(node) end)
+      epmd = fake_epmd([{"pace_keeper", 45_695}])
+
+      exec = fn
+        ["top", "pace-keeper-1" | _] -> top([@release_beam])
+        ["inspect", "--type", "container", "pace-keeper-1"] -> inspect_json()
+      end
+
+      # the first connect of this container, still running (this process stands in for it)
+      :ok = EpmdRoutes.claim(node, {127, 0, 0, 1}, 45_695, :docker, fn _, _, _ -> :ok end)
+
+      assert {:error, {:already_connecting, ^node}} =
+               Docker.connect("pace-keeper-1", exec: exec, epmd_port: epmd)
     end
 
     test "a route left by a connect that died does not block the node name" do
@@ -293,7 +310,7 @@ defmodule Beamdash.DockerTest do
       # a connect that claimed the name and was killed before it connected
       owner =
         spawn(fn ->
-          :ok = EpmdRoutes.claim(node, {10, 9, 9, 9}, 45_696, fn _, _ -> :ok end)
+          :ok = EpmdRoutes.claim(node, {10, 9, 9, 9}, 45_696, :docker, fn _, _, _ -> :ok end)
         end)
 
       ref = Process.monitor(owner)
@@ -331,8 +348,11 @@ defmodule Beamdash.DockerTest do
         ["inspect" | _] -> inspect_json(%{"Config" => %{"Env" => ["RELEASE_COOKIE=from-env"]}})
       end
 
-      assert {:ok, %{cookie: :"from-env"}} =
+      assert {:ok, %{cookie: :"from-env", route: route}} =
                Docker.connect("api", exec: env_exec, epmd_port: fake_epmd([{"api", 4000}]))
+
+      # the first connect is done; a second one for the same container is a new try
+      :ok = Docker.close(route)
 
       file_exec = fn
         ["top" | _] -> top([beam])

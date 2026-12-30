@@ -38,24 +38,29 @@ defmodule Beamdash.EpmdRoutes do
 
   @doc """
   Routes `node` like `put/3`, but only if `check` accepts the route the node
-  has now (`nil` when none). `check` returns `:ok` or `{:error, reason}`, and
-  the check and the write run under a lock, so two connections to nodes with
-  one name can't both pass the check.
+  has now. `check` gets `current` (the `{address, port}` now routed, or `nil`),
+  `live?` (whether the connect that made that route is still running) and
+  `owner_kind` (the `kind` that made it, or `nil`). It returns `:ok` or
+  `{:error, reason}`. The check and the write run under a lock, so two
+  connections to nodes with one name can't both pass. `kind` (`:docker` or
+  `:kubectl`) is recorded with the route.
   """
   @spec claim(
           node(),
           :inet.ip_address(),
           :inet.port_number(),
-          (term(), boolean() -> :ok | {:error, term()})
+          atom(),
+          (term(), boolean(), atom() | nil -> :ok | {:error, term()})
         ) :: :ok | {:error, term()}
-  def claim(node, address, port, check) when is_atom(node) do
+  def claim(node, address, port, kind, check) when is_atom(node) do
     :global.trans(
       {{__MODULE__, node}, self()},
       fn ->
-        case check.(get(node), owner_alive?(node)) do
+        case check.(get(node), owner_alive?(node), kind_of(node)) do
           :ok ->
             :ok = put(node, address, port)
             :persistent_term.put(owner_key(node), self())
+            :persistent_term.put(kind_key(node), kind)
             :ok
 
           {:error, _} = error ->
@@ -65,6 +70,10 @@ defmodule Beamdash.EpmdRoutes do
       [node()]
     )
   end
+
+  defp kind_of(node), do: :persistent_term.get(kind_key(node), nil)
+
+  defp kind_key(node), do: {__MODULE__, :kind, node}
 
   # The process that made the route, while it is in use: a connect task that
   # was killed before it connected leaves its route, and that must not block
@@ -85,6 +94,7 @@ defmodule Beamdash.EpmdRoutes do
   def delete(node) when is_atom(node) do
     :persistent_term.erase(key(node))
     :persistent_term.erase(owner_key(node))
+    :persistent_term.erase(kind_key(node))
     :ok
   end
 
@@ -101,6 +111,7 @@ defmodule Beamdash.EpmdRoutes do
     if get(node) == route do
       :persistent_term.erase(key(node))
       :persistent_term.erase(owner_key(node))
+      :persistent_term.erase(kind_key(node))
     end
 
     :ok
