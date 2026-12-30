@@ -150,7 +150,9 @@ defmodule BeamdashWeb.LogsTable do
       phx-hook="ColumnResize"
     >
       <div class="log-cols logs-cols log-head" role="row">
-        <span role="columnheader">Time ({Beamdash.Clock.label(@timezone)})<span
+        <span role="columnheader" title={"Time (#{Beamdash.Clock.label(@timezone)})"}>Time ({Beamdash.Clock.label(
+          @timezone
+        )})<span
           class="logs-col-grip"
           data-col="0"
           aria-hidden="true"

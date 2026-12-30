@@ -783,10 +783,16 @@ defmodule BeamdashWeb.Connection do
 
   # Names both entries that do not match, so the user can uncheck one of them. An
   # entry with no recorded application is "an unknown application".
+  # The names can be equal: a direct node and a pod never count as the same application.
   defp mismatch_message(first, other) do
-    "The checked connections run different applications: #{batch_label(first)} runs " <>
-      "#{app_name(first)}, and #{batch_label(other)} runs #{app_name(other)}. " <>
-      "Uncheck one of them, or connect each one on its own."
+    if app_name(first) == app_name(other) do
+      "#{batch_label(first)} and #{batch_label(other)} both run #{app_name(first)}, but one " <>
+        "is a direct node and the other a Kubernetes pod. Connect each one on its own."
+    else
+      "The checked connections run different applications: #{batch_label(first)} runs " <>
+        "#{app_name(first)}, and #{batch_label(other)} runs #{app_name(other)}. " <>
+        "Uncheck one of them, or connect each one on its own."
+    end
   end
 
   defp app_name(entry) do

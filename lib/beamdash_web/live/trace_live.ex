@@ -1112,7 +1112,9 @@ defmodule BeamdashWeb.TraceLive do
 
             <div class="log" role="table" aria-label="Trace log" hidden={@log_tab != :lines}>
               <div class="log-cols log-head" role="row">
-                <span role="columnheader">Time ({Beamdash.Clock.label(@timezone)})</span>
+                <span role="columnheader" title={"Time (#{Beamdash.Clock.label(@timezone)})"}>
+                  Time ({Beamdash.Clock.label(@timezone)})
+                </span>
                 <span role="columnheader">Process</span>
                 <span role="columnheader">Call</span>
                 <span role="columnheader">Result</span>

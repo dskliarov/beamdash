@@ -187,6 +187,12 @@ defmodule Beamdash.Format do
   def error({:pod_not_found, node, namespace}),
     do: "No pod in namespace #{namespace} runs #{node}"
 
+  # The names can be equal: a direct node and a pod never count as the same application.
+  def error({:different_application, app, label, app}),
+    do:
+      "Connected to #{app}. #{label} also runs #{app}, but one is a direct node and the " <>
+        "other a Kubernetes pod, so it is not added."
+
   def error({:different_application, app, label, other}),
     do: "Connected to #{app}. #{label} runs #{other}, so it is not added."
 
