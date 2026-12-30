@@ -398,11 +398,11 @@ table.crash-table th:nth-child(3) { width: auto; }
 .status-filter-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .process-table-scroll { margin-top: 14px; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .process-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.processes-table { width: 100%; min-width: 1235px; table-layout: fixed; }
+.processes-table { width: 100%; min-width: 1270px; table-layout: fixed; }
 .processes-table .col-pid { width: 120px; }
 .processes-table .col-name { width: 380px; }
 .processes-table .col-mfa { width: 170px; }
-.processes-table .col-status { width: 80px; }
+.processes-table .col-status { width: 115px; }
 .processes-table .col-mq { width: 95px; }
 .processes-table .col-mem { width: 100px; }
 .processes-table .col-cpu { width: 80px; }

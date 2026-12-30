@@ -411,7 +411,7 @@ is shown under "What is sent to TypeSafe".
   request storm, fan-out, chatty exchange, deep chain, slow responder or
   normal flow.
 
-`/?triage=1` and `/memory?check=1` run the triage and the health check as
+`/processes?triage=1` and `/memory?check=1` run the triage and the health check as
 soon as enough history is collected; Ask uses them.
 
 **Checking the suggestions.** `mix beamdash.jev_eval` sends fixed
@@ -559,7 +559,7 @@ LiveView (browser) ──▶ Beamdash.Target ──hidden connection──▶ ta
   **`Beamdash.Crashes`** drive the seq_trace collector, xref
   analysis and error_logger handler. Seq trace results are polled once a
   second while a seq trace is active; crash reports are pushed.
-- **UI:** `HomeLive` (`/`), `TraceLive` (`/trace`), `SeqLive` (`/seq`) and
+- **UI:** `SystemLive` (`/`), `HomeLive` (`/processes`), `TraceLive` (`/trace`), `SeqLive` (`/seq`) and
   `CrashLive` (`/crashes`); `BeamdashWeb.Syntax` shares the syntax switch
   between pages. There is no Node.js toolchain: the Phoenix and LiveView
   JS are served straight from the deps.

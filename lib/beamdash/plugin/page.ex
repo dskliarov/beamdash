@@ -168,6 +168,7 @@ defmodule Beamdash.Plugin.Page do
       @impl Phoenix.LiveView
       def mount(params, session, socket) do
         socket = Beamdash.Plugin.Page.__mount__(session, socket)
+        :ok = Beamdash.Plugin.Page.__follow_settings__(socket)
         unquote(mounted)
       end
 
@@ -195,10 +196,7 @@ defmodule Beamdash.Plugin.Page do
   def __mount__(session, socket) do
     target = session["target"] || Target
 
-    if Phoenix.LiveView.connected?(socket) do
-      :ok = Target.subscribe(target)
-      Phoenix.PubSub.subscribe(Beamdash.PubSub, "settings")
-    end
+    if Phoenix.LiveView.connected?(socket), do: :ok = Target.subscribe(target)
 
     socket
     |> Phoenix.Component.assign(
@@ -208,6 +206,16 @@ defmodule Beamdash.Plugin.Page do
       beamdash_target: target
     )
     |> __update_node__()
+  end
+
+  # Called by the generated mount/3, not by __mount__/2: a plugin compiled
+  # before these messages existed has no clauses for them, and would hand them
+  # to its plugin_info/2.
+  @doc false
+  def __follow_settings__(socket) do
+    if Phoenix.LiveView.connected?(socket),
+      do: Phoenix.PubSub.subscribe(Beamdash.PubSub, "settings"),
+      else: :ok
   end
 
   @doc false

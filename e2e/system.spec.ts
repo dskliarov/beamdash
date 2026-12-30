@@ -20,8 +20,8 @@ for (const [label, width] of [["desktop", 1280], ["mobile", 375]] as const) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
     // The server keeps the connection across tests, so connect only when the form is shown.
-    if (await page.getByLabel("Node").isVisible()) {
-      await page.getByLabel("Node").fill(NODE);
+    if (await page.locator("#conn-node").isVisible()) {
+      await page.locator("#conn-node").fill(NODE);
       await page.getByLabel("Cookie").fill(COOKIE);
       await page.getByRole("button", { name: "Connect" }).click();
     }

@@ -8,7 +8,7 @@ import { hostname } from "node:os";
 const NODE = process.env.FIXTURE_NODE ?? `beamdash_fixture@${hostname().split(".")[0]}`;
 const COOKIE = process.env.FIXTURE_COOKIE ?? "beamdash_test_cookie";
 
-const PAGES = ["/", "/load", "/apps", "/memory", "/logs"];
+const PAGES = ["/", "/processes", "/load", "/apps", "/memory", "/logs"];
 const STRIPE_SELECTORS = [
   "tr.traced td:first-child",
   "tr.growing td:first-child",
@@ -26,10 +26,14 @@ test("connect to fixture node and record stripe states", async ({ page }, testIn
 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
-  await page.getByLabel("Node").fill(NODE);
-  await page.getByLabel("Cookie").fill(COOKIE);
-  await page.getByRole("button", { name: "Connect" }).click();
-  await expect(page.getByText(/connected/i).first()).toBeVisible({ timeout: 30_000 });
+  // The server keeps the connection across tests, so connect only when the form is shown.
+  if (await page.locator("#conn-node").isVisible()) {
+    await page.locator("#conn-node").fill(NODE);
+    await page.getByLabel("Cookie").fill(COOKIE);
+    await page.getByRole("button", { name: "Connect" }).click();
+  }
+  await expect(page.locator('nav[aria-label="Main"]')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/Not connected/i)).toHaveCount(0, { timeout: 30_000 });
 
   const report: Record<string, unknown> = {};
   for (const path of PAGES) {
