@@ -1,6 +1,6 @@
 defmodule BeamdashWeb.HomeLive do
   @moduledoc """
-  Connect form plus a live process table for the connected node. Clicking
+  A live process table for the connected node, served at `/processes`. Clicking
   a process opens `BeamdashWeb.ProcessDetails` beside the table.
   """
   use Phoenix.LiveView
@@ -113,7 +113,7 @@ defmodule BeamdashWeb.HomeLive do
     end
   end
 
-  # /?pid=<25432.85.0> (links from other pages) opens that process's details
+  # /processes?pid=<25432.85.0> (links from other pages) opens that process's details
   @impl true
   # ?pid= opens a process; ?sort=, ?q= and ?triage=1 come from links
   # (and "Ask beamdash")
@@ -969,6 +969,7 @@ defmodule BeamdashWeb.HomeLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <SourceTabs.tabs
@@ -1131,6 +1132,7 @@ defmodule BeamdashWeb.HomeLive do
             </div>
 
             <.triage_bar
+              timezone={@timezone}
               triage={@triage}
               readiness={TriageAdvisor.readiness(@triage_history)}
               enabled={@jev_enabled}
@@ -1267,6 +1269,7 @@ defmodule BeamdashWeb.HomeLive do
             <p :if={!@details and !@detail_note} class="muted">Loading…</p>
             <ProcessDetails.panel
               :if={@details}
+              timezone={@timezone}
               details={@details}
               history={@history}
               syntax={@syntax}
@@ -1300,6 +1303,7 @@ defmodule BeamdashWeb.HomeLive do
         collapsed={@dock_collapsed}
         pending={@sys_pending}
         syntax={@syntax}
+        timezone={@timezone}
         server={@conn.server}
       />
     </main>
@@ -1452,6 +1456,7 @@ defmodule BeamdashWeb.HomeLive do
   attr :enabled, :boolean, required: true
   attr :configured, :boolean, required: true
   attr :backend, :atom, required: true
+  attr :timezone, :string, required: true
 
   # Jev triage above the table: the button, then how many processes were
   # flagged, with "only flagged" and what is sent.
@@ -1498,7 +1503,9 @@ defmodule BeamdashWeb.HomeLive do
           {if @triage.only_flagged, do: "Show all", else: "Show only flagged"}
         </button>
         <span class="muted small">
-          over {r.window_s} s, at {Calendar.strftime(r.at, "%H:%M:%S")} UTC · {r.model} · suggestions, not diagnoses
+          over {r.window_s} s, at {Beamdash.Clock.clock(r.at, @timezone)} {Beamdash.Clock.label(
+            @timezone
+          )} · {r.model} · suggestions, not diagnoses
         </span>
         <button type="button" class="secondary small-btn" phx-click="triage_clear">Clear</button>
       <% end %>

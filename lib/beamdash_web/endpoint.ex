@@ -10,7 +10,13 @@ defmodule BeamdashWeb.Endpoint do
 
   socket "/live", Phoenix.LiveView.Socket, websocket: [connect_info: [session: @session_options]]
 
-  plug Plug.Static, at: "/assets", from: {:beamdash, "priv/static/assets"}, gzip: false
+  # gzip: serves each file's committed `.gz` copy (see test/beamdash/static_assets_test.exs).
+  # Off in dev, where the copies can lag an edit and the source must show at once.
+  plug Plug.Static,
+    at: "/assets",
+    from: {:beamdash, "priv/static/assets"},
+    gzip: Mix.env() != :dev
+
   plug Plug.Static, at: "/deps/phoenix", from: {:phoenix, "priv/static"}, only: ~w(phoenix.js)
 
   plug Plug.Static,
@@ -22,7 +28,11 @@ defmodule BeamdashWeb.Endpoint do
 
   # also the POST /reports limit; parsing runs before the router
   plug Plug.Parsers,
-    parsers: [:urlencoded, :multipart, :json],
+    parsers: [
+      :urlencoded,
+      {:multipart, length: 256 * 1024, file_length: 256 * 1024},
+      :json
+    ],
     pass: ["*/*"],
     json_decoder: Phoenix.json_library(),
     length: 256 * 1024

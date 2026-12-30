@@ -97,6 +97,7 @@ defmodule BeamdashWeb.LoadLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected} class="help">
@@ -107,8 +108,7 @@ defmodule BeamdashWeb.LoadLive do
       <%= if @status == :connected do %>
         <p class="muted small load-note">
           As Observer's Load Charts: sampled twice a second, last 60 s. While this tab is open the node keeps
-          <code>scheduler_wall_time</code>
-          on (it turns off when you leave).
+          <code>scheduler_wall_time</code> on (it turns off when you leave).
         </p>
         <p :if={@charts == nil} class="muted">Collecting the first samples…</p>
         <div :if={@charts} class="load-grid">

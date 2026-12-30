@@ -2,7 +2,8 @@ defmodule Beamdash.NodeCache do
   @moduledoc """
   A value read from the connected node, kept for the pages that need it. It
   is fetched at startup and when the target connects, then refreshed every 5
-  minutes in the background, so readers do not each wait for the node.
+  minutes in the background. For large, rarely used results, lazy mode
+  expires the cached value on that tick and fetches only for waiting readers.
 
   A fetch that times out is tried again with 10 % and then 20 % more time than
   the trace timeout. After the last attempt the readers get the error, and the
@@ -15,7 +16,17 @@ defmodule Beamdash.NodeCache do
   @refresh_ms 300_000
   @attempt_percent [100, 110, 120]
 
-  defstruct [:target, :fetch, :node, :value, :task, :retry_timer, attempt: 0, waiting: []]
+  defstruct [
+    :target,
+    :fetch,
+    :node,
+    :value,
+    :task,
+    :retry_timer,
+    lazy: false,
+    attempt: 0,
+    waiting: []
+  ]
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.fetch!(opts, :name))
@@ -39,6 +50,7 @@ defmodule Beamdash.NodeCache do
      %__MODULE__{
        target: target,
        fetch: Keyword.fetch!(opts, :fetch),
+       lazy: Keyword.get(opts, :lazy, false),
        node: if(status == :connected, do: node)
      }}
   end
@@ -51,7 +63,7 @@ defmodule Beamdash.NodeCache do
     do: {:reply, {:error, :not_connected}, state}
 
   def handle_call(:get, from, state),
-    do: {:noreply, %{fetch(state) | waiting: [from | state.waiting]}}
+    do: {:noreply, fetch(%{state | waiting: [from | state.waiting]})}
 
   @impl true
   def handle_info({ref, result}, %{task: %Task{ref: ref}} = state) do
@@ -71,7 +83,7 @@ defmodule Beamdash.NodeCache do
 
   def handle_info(:refresh, state) do
     Process.send_after(self(), :refresh, @refresh_ms)
-    {:noreply, fetch(state)}
+    {:noreply, if(state.lazy, do: %{state | value: nil}, else: fetch(state))}
   end
 
   def handle_info({:beamdash_target, {:connected, node}}, state),
@@ -86,6 +98,8 @@ defmodule Beamdash.NodeCache do
   def handle_info(:retry, state), do: {:noreply, fetch(%{state | retry_timer: nil})}
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp fetch(%{lazy: true, waiting: []} = state), do: state
 
   defp fetch(%{task: nil, node: node, retry_timer: nil} = state) when node != nil do
     fetch_fun = state.fetch

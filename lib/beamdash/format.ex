@@ -132,16 +132,11 @@ defmodule Beamdash.Format do
   def result({:exception, {class, reason}}, :erlang), do: "#{class}:#{term(reason, :erlang)}"
   def result({:exception, {class, reason}}, :elixir), do: "#{class}: #{term(reason, :elixir)}"
 
-  @doc "Wall-clock time (UTC) of a microsecond timestamp, `HH:MM:SS.mmm`."
-  def time(nil), do: ""
+  @doc "Wall-clock time in `zone` of a microsecond timestamp, `HH:MM:SS.mmm`."
+  def time(nil, _zone), do: ""
 
-  def time(us) when is_integer(us) do
-    us
-    |> DateTime.from_unix!(:microsecond)
-    |> DateTime.to_time()
-    |> Time.truncate(:millisecond)
-    |> Time.to_string()
-  end
+  def time(us, zone) when is_integer(us),
+    do: us |> Beamdash.Clock.from_unix(:microsecond, zone) |> Beamdash.Clock.precise(zone)
 
   def duration(%{call_us: c, return_us: r}) when is_integer(c) and is_integer(r),
     do: micros(r - c)
@@ -191,6 +186,12 @@ defmodule Beamdash.Format do
 
   def error({:pod_not_found, node, namespace}),
     do: "No pod in namespace #{namespace} runs #{node}"
+
+  # The names can be equal: a direct node and a pod never count as the same application.
+  def error({:different_application, app, label, app}),
+    do:
+      "Connected to #{app}. #{label} also runs #{app}, but one is a direct node and the " <>
+        "other a Kubernetes pod, so it is not added."
 
   def error({:different_application, app, label, other}),
     do: "Connected to #{app}. #{label} runs #{other}, so it is not added."

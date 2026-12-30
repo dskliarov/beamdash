@@ -45,6 +45,8 @@ defmodule Beamdash.CPUTest do
 
   test "only one CPU sample may run on the target at a time" do
     if Code.ensure_loaded?(:trace) do
+      # an earlier test's sampler may still be releasing the name after it replied
+      await_sampler_free(100)
       Process.register(self(), :beamdash_cpu_sampler)
       assert {:error, :busy} = :beamdash_cpu.sample()
     end

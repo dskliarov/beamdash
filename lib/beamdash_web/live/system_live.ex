@@ -2,7 +2,7 @@ defmodule BeamdashWeb.SystemLive do
   @moduledoc """
   The node at a glance: system and architecture, memory usage, CPUs and
   threads, statistics, and system counts against their limits. Refreshed
-  every 10 s or on demand.
+  every 10 s or on demand.
   """
   use Phoenix.LiveView
 
@@ -24,6 +24,18 @@ defmodule BeamdashWeb.SystemLive do
     end
   end
 
+  # Saved links from when Processes was at `/` keep working.
+  @impl true
+  def handle_params(params, _uri, socket) do
+    # a nested value (`?q[a]=b`) cannot be encoded again, so only text is passed on
+    case for {key, value} <- Map.take(params, ~w(pid q sort triage)),
+             is_binary(value),
+             do: {key, value} do
+      [] -> {:noreply, socket}
+      query -> {:noreply, push_navigate(socket, to: "/processes?" <> URI.encode_query(query))}
+    end
+  end
+
   defp load(%{assigns: %{status: :connected}} = socket) do
     case Target.system_info(socket.assigns.conn.server) do
       {:ok, info} -> assign(socket, info: info, at: DateTime.utc_now(), error: nil)
@@ -42,11 +54,17 @@ defmodule BeamdashWeb.SystemLive do
     {:noreply, load(socket)}
   end
 
-  def handle_info({:beamdash_target, {:connected, node}}, socket),
-    do: {:noreply, socket |> assign(status: :connected, node: node) |> load()}
+  # The page hears the connection it was mounted on, which may no longer be the
+  # selected one, so the selected one's status is read.
+  def handle_info({:beamdash_target, _event}, socket) do
+    case Target.status(socket.assigns.conn.server) do
+      %{status: :connected, node: node} ->
+        {:noreply, socket |> assign(status: :connected, node: node) |> load()}
 
-  def handle_info({:beamdash_target, {:disconnected, _}}, socket),
-    do: {:noreply, assign(socket, status: :disconnected, info: nil, at: nil)}
+      _ ->
+        {:noreply, assign(socket, status: :disconnected, info: nil, at: nil)}
+    end
+  end
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
@@ -62,6 +80,7 @@ defmodule BeamdashWeb.SystemLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@status != :connected} class="help">
@@ -72,7 +91,7 @@ defmodule BeamdashWeb.SystemLive do
       <%= if @status == :connected and @info do %>
         <div class="sys-head">
           <span class="muted small">
-            Updated {Calendar.strftime(@at, "%H:%M:%S")} UTC, every 10 s
+            Updated {Beamdash.Clock.clock(@at, @timezone)} {Beamdash.Clock.label(@timezone)}, every 10 s
           </span>
           <button class="secondary small-btn" phx-click="refresh">Refresh</button>
         </div>

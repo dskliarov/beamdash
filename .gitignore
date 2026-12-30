@@ -24,6 +24,7 @@ erl_crash.dump
 # Playwright UI checks and the harness's per-ticket notes
 /e2e/node_modules/
 /e2e/test-results/
+/test-results/
 /e2e/playwright-report/
 /.harness/
 

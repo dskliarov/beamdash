@@ -66,7 +66,7 @@ defmodule BeamdashWeb.StatePanel do
           <span class="sys-panel-chevron" aria-hidden="true">{if @active, do: "▾", else: "▸"}</span>
           <span class="panel-kind">State</span>
           <span class="sys-panel-name mono">{@label}</span>
-          <span class="muted small">{summary(@result, @loading)}</span>
+          <span class="muted small">{summary(@result, @loading, @timezone)}</span>
         </button>
         <span class="sys-panel-actions">
           <button
@@ -105,7 +105,7 @@ defmodule BeamdashWeb.StatePanel do
               <p class="muted small">
                 <span class="mono">sys:get_state({Format.pid(@pid, @syntax)})</span>
                 <span :if={r.module}> · {Format.name(r.module, @syntax)}</span>
-                · read {Calendar.strftime(r.at, "%H:%M:%S")} UTC
+                · read {Beamdash.Clock.clock(r.at, @timezone)} {Beamdash.Clock.label(@timezone)}
               </p>
               <TermView.view_switch view={@view} event="set_view" target={@myself} />
               <span :if={@view == :tree} class="tree-actions">
@@ -146,10 +146,13 @@ defmodule BeamdashWeb.StatePanel do
     """
   end
 
-  defp summary(_result, true), do: "reading…"
-  defp summary({:ok, r}, _), do: "read #{Calendar.strftime(r.at, "%H:%M:%S")} UTC"
-  defp summary({:error, _}, _), do: "could not read"
-  defp summary(nil, _), do: ""
+  defp summary(_result, true, _zone), do: "reading…"
+
+  defp summary({:ok, r}, _, zone),
+    do: "read #{Beamdash.Clock.clock(r.at, zone)} #{Beamdash.Clock.label(zone)}"
+
+  defp summary({:error, _}, _, _zone), do: "could not read"
+  defp summary(nil, _, _zone), do: ""
 
   defp error_text(:timeout),
     do:

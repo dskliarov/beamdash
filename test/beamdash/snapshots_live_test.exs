@@ -84,7 +84,7 @@ defmodule Beamdash.SnapshotsLiveTest do
         })
       )
 
-    assert {:redirect, %{to: "/"}} = socket.redirected
+    assert {:redirect, %{to: "/processes"}} = socket.redirected
   end
 
   test "lists one entry per snapshot time, newest first", ctx do
@@ -109,7 +109,7 @@ defmodule Beamdash.SnapshotsLiveTest do
     assert html =~ "0.2.0"
     assert html =~ "0.1.0"
     refute html =~ "0.3.0"
-    assert html =~ ~s(href="/?pid=%3C0.2.0%3E")
+    assert html =~ ~s(href="/processes?pid=%3C0.2.0%3E")
   end
 
   test "the latest snapshot is shown by default, and selecting another one replaces it", ctx do

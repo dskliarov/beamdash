@@ -64,6 +64,8 @@ defmodule BeamdashWeb.ProcessDetails do
     default: nil,
     doc: "%{enabled, configured, busy, readiness, advice, error, evidence}; nil hides Jev"
 
+  attr :timezone, :string, required: true, doc: "the zone advice times are shown in"
+
   def panel(assigns) do
     assigns =
       assign(assigns,
@@ -506,6 +508,7 @@ defmodule BeamdashWeb.ProcessDetails do
         busy={@jev.busy}
         readiness={@jev.readiness}
         advice={@jev.advice}
+        timezone={@timezone}
         error={@jev.error}
         evidence={@jev.evidence}
       />

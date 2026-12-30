@@ -16,13 +16,6 @@ defmodule BeamdashWeb.Layouts do
         </script>
         <script defer src="/deps/phoenix_live_view/phoenix_live_view.js">
         </script>
-        <%!-- Highlight.js 11.9.0 (BSD-3-Clause), vendored: the module source view --%>
-        <script defer src="/assets/vendor/highlight/highlight.min.js">
-        </script>
-        <script defer src="/assets/vendor/highlight/erlang.min.js">
-        </script>
-        <script defer src="/assets/vendor/highlight/elixir.min.js">
-        </script>
         <script defer src="/assets/source_editor.js">
         </script>
         <script defer src="/assets/follow_bottom.js">
@@ -30,8 +23,6 @@ defmodule BeamdashWeb.Layouts do
         <script defer src="/assets/console_completion.js">
         </script>
         <script defer src="/assets/notebook_files.js">
-        </script>
-        <script defer src="/assets/vendor/codemirror/editor.js">
         </script>
         <script defer src="/assets/module_editor.js">
         </script>
@@ -188,6 +179,7 @@ defmodule BeamdashWeb.Layouts do
   attr :ask, :map, default: nil, doc: "from BeamdashWeb.Ask; nil hides the box"
   attr :ask_on, :boolean, default: false, doc: "Jev on and configured"
   attr :working, :string, default: nil, doc: "what the page is waiting for from the node"
+  attr :timezone, :string, required: true, doc: "the zone reconnect times are shown in"
 
   @doc """
   The page header on every tab: tabs and syntax switch, then, on a line
@@ -222,10 +214,11 @@ defmodule BeamdashWeb.Layouts do
           <span class="dot dot-wait" aria-hidden="true"></span>
           <span>
             Reconnecting to <strong>{@conn.reconnecting.node}</strong>
-            · try {@conn.reconnecting.attempt} at {Calendar.strftime(
+            · try {@conn.reconnecting.attempt} at {Beamdash.Clock.clock(
               @conn.reconnecting.next_at,
-              "%H:%M:%S"
-            )} UTC<span :if={@conn.reconnecting.error} class="muted small">
+              @timezone
+            )} {Beamdash.Clock.label(@timezone)}
+            <span :if={@conn.reconnecting.error} class="muted small">
               · last try: {Beamdash.Format.error(@conn.reconnecting.error)}
             </span>
           </span>
@@ -801,7 +794,7 @@ defmodule BeamdashWeb.Layouts do
   @groups [
     {"Node",
      [
-       {"/system", :system, "System", "System", "s"},
+       {"/", :system, "System", "System", "s"},
        {"/nodes", :nodes, "Nodes", "Nodes", "n"},
        {"/load", :load, "Load", "Load Charts", "l"},
        {"/apps", :apps, "Apps", "Applications", "a"},
@@ -816,7 +809,7 @@ defmodule BeamdashWeb.Layouts do
      ]},
     {"Processes",
      [
-       {"/", :processes, "Processes", "Processes", "p"},
+       {"/processes", :processes, "Processes", "Processes", "p"},
        {"/gc", :gc, "GC", "Garbage collection", "c"},
        {"/crashes", :crashes, "Crashes", "Crash reports", "x"},
        {"/insights", :insights, "Insights", "Insights: anomalies and groups (Nx)", "i"},

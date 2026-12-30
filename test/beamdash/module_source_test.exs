@@ -299,7 +299,7 @@ defmodule Beamdash.ModuleSourceTest do
       assert SourceTabs.language(%{kind: :none, path: nil}) == "plaintext"
     end
 
-    test "Highlight.js is vendored and loaded before app.js, with Erlang and Elixir" do
+    test "Highlight.js and CodeMirror are loaded on demand, not by the layout" do
       html =
         Phoenix.LiveViewTest.rendered_to_string(BeamdashWeb.Layouts.root(%{inner_content: ""}))
 
@@ -307,26 +307,29 @@ defmodule Beamdash.ModuleSourceTest do
         Regex.scan(~r/<script defer src="([^"]+)"/, html, capture: :all_but_first)
         |> List.flatten()
 
-      hl =
-        ~w(highlight.min.js erlang.min.js elixir.min.js)
-        |> Enum.map(&"/assets/vendor/highlight/#{&1}")
+      refute "/assets/vendor/codemirror/editor.js" in scripts
+      refute Enum.any?(scripts, &String.contains?(&1, "/vendor/highlight/"))
 
-      assert Enum.take(scripts, -12) ==
-               hl ++
-                 [
-                   "/assets/source_editor.js",
-                   "/assets/follow_bottom.js",
-                   "/assets/console_completion.js",
-                   "/assets/notebook_files.js",
-                   "/assets/vendor/codemirror/editor.js",
-                   "/assets/module_editor.js",
-                   "/assets/logs_scroll.js",
-                   "/assets/kino_chart.js",
-                   "/assets/app.js"
-                 ]
+      assert Enum.take(scripts, -8) ==
+               [
+                 "/assets/source_editor.js",
+                 "/assets/follow_bottom.js",
+                 "/assets/console_completion.js",
+                 "/assets/notebook_files.js",
+                 "/assets/module_editor.js",
+                 "/assets/logs_scroll.js",
+                 "/assets/kino_chart.js",
+                 "/assets/app.js"
+               ]
 
-      for path <- hl do
-        file = Path.join(Application.app_dir(:beamdash, "priv/static"), path)
+      # the on-demand files are still shipped, pinned to the vendored version
+      for path <- ~w(highlight.min.js erlang.min.js elixir.min.js) do
+        file =
+          Path.join(
+            Application.app_dir(:beamdash, "priv/static"),
+            "assets/vendor/highlight/#{path}"
+          )
+
         assert File.read!(file) =~ "11.9.0", path
       end
     end

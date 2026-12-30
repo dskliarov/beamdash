@@ -12,6 +12,7 @@ defmodule Beamdash.SysPanelPendingTest do
       key: "test",
       label: "worker",
       syntax: :erlang,
+      timezone: "Etc/UTC",
       active: true,
       pending: pending
     )

@@ -421,6 +421,7 @@ defmodule BeamdashWeb.CompareLive do
         conn={@conn}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
 
       <p :if={@connected < 2} class="help" role="status">Connect a second node to compare.</p>

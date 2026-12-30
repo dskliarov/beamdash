@@ -62,6 +62,7 @@ defmodule Beamdash.Target do
 
   defstruct node: nil,
             subscribers: %{},
+            event_subscribers: %{},
             tunnel: nil,
             source: nil,
             params: nil,
@@ -206,6 +207,15 @@ defmodule Beamdash.Target do
   @doc "Subscribes the calling process to connection events (again: no-op)."
   def subscribe(server \\ __MODULE__), do: GenServer.call(server, {:subscribe, self()})
 
+  @doc """
+  Subscribes the calling process to the events of every connection that
+  calls this, as `{:beamdash_target_event, event}`. Only the connection bar
+  uses it: a page subscribed with `subscribe/1` gets its own connection's
+  events alone, as `{:beamdash_target, event}`.
+  """
+  def subscribe_events(server \\ __MODULE__),
+    do: GenServer.call(server, {:subscribe_events, self()})
+
   @doc "Stops the calling process receiving connection events from `server`."
   def unsubscribe(server \\ __MODULE__), do: GenServer.call(server, {:unsubscribe, self()})
 
@@ -213,6 +223,40 @@ defmodule Beamdash.Target do
   def subscribe_connecting, do: Phoenix.PubSub.subscribe(Beamdash.PubSub, @connecting_topic)
 
   def processes(server \\ __MODULE__), do: call_agent(server, :processes, [])
+
+  # Process maps repeat the same fields thousands of times. Compress only the
+  # periodic samples so they don't monopolize a slow port-forward. Use the
+  # existing agent and a fixed expression with no caller-supplied code.
+  {:ok, tokens, _} =
+    :erl_scan.string(~c"term_to_binary(beamdash_agent:processes(), [{compressed, 1}]).")
+
+  {:ok, exprs} = :erl_parse.parse_exprs(tokens)
+  @sample_exprs exprs
+
+  @doc "Reads the same process rows as processes/1 for background snapshots."
+  def sample_processes(server) do
+    case status(server) do
+      %{status: :connected, node: node} ->
+        with {:ok, {:value, bin, _}} when is_binary(bin) <-
+               rpc(node, :erl_eval, :exprs, [@sample_exprs, []]) do
+          decode_sample(bin, node)
+        else
+          {:error, _} = error -> error
+          _ -> {:error, :invalid_sample}
+        end
+
+      _ ->
+        {:error, :not_connected}
+    end
+  end
+
+  defp decode_sample(bin, node) do
+    {:ok, :erlang.binary_to_term(bin, [:safe])}
+  rescue
+    # The first sample may contain registered names or modules not yet known
+    # locally. Let normal distribution handle those atoms on the same node.
+    ArgumentError -> rpc(node, :beamdash_agent, :processes, [])
+  end
 
   @doc """
   The process list and the node's info in one call: `{:ok, {procs, info}}`.
@@ -459,6 +503,15 @@ defmodule Beamdash.Target do
     end
   end
 
+  def handle_call({:subscribe_events, pid}, _from, state) do
+    if pid in Map.values(state.event_subscribers) do
+      {:reply, :ok, state}
+    else
+      ref = Process.monitor(pid)
+      {:reply, :ok, put_in(state.event_subscribers[ref], pid)}
+    end
+  end
+
   def handle_call({:unsubscribe, pid}, _from, state) do
     case Enum.find(state.subscribers, fn {_ref, subscriber} -> subscriber == pid end) do
       {ref, _pid} ->
@@ -551,7 +604,12 @@ defmodule Beamdash.Target do
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
-    {:noreply, %{state | subscribers: Map.delete(state.subscribers, ref)}}
+    {:noreply,
+     %{
+       state
+       | subscribers: Map.delete(state.subscribers, ref),
+         event_subscribers: Map.delete(state.event_subscribers, ref)
+     }}
   end
 
   # a kubectl port-forward died (cluster hiccup, pod restart): treat it the
@@ -945,6 +1003,10 @@ defmodule Beamdash.Target do
 
   defp notify(state, event) do
     Enum.each(state.subscribers, fn {_ref, pid} -> send(pid, {:beamdash_target, event}) end)
+
+    Enum.each(state.event_subscribers, fn {_ref, pid} ->
+      send(pid, {:beamdash_target_event, event})
+    end)
   end
 
   defp publish_connecting(step),

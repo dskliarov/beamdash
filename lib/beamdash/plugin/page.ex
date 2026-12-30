@@ -48,6 +48,8 @@ defmodule Beamdash.Plugin.Page do
     * `@node`: the attached node, or `nil` when none is attached.
     * `@syntax`: `:erlang` or `:elixir`, the syntax the user picked. Pass it
       to `Beamdash.Plugin.Format`.
+    * `@timezone`: the zone times are shown in (from the beamdash settings).
+      Pass it to `Beamdash.Clock`. The page re-renders when it changes.
     * `@beamdash_target`: the `Beamdash.Target` server. Pass it to
       `Beamdash.Plugin.rpc/5` as `target:`.
 
@@ -64,6 +66,9 @@ defmodule Beamdash.Plugin.Page do
     * `c:plugin_info/2` gets every other message the page receives, such as
       your own `Process.send_after/3` timers. It defaults to
       `{:noreply, socket}`.
+    * `c:timezone_changed/1` runs after `@timezone` changes. Define it when
+      the page shows times in a LiveView stream, which only re-renders when
+      its rows are rebuilt. It defaults to returning the socket unchanged.
 
   `handle_event/3`, `render/1` and the other LiveView callbacks are the
   page's own, as in any LiveView.
@@ -79,6 +84,7 @@ defmodule Beamdash.Plugin.Page do
   `"target"`, a `Beamdash.Target` server to use instead of the default.
   """
 
+  alias Beamdash.Settings
   alias Beamdash.Target
   alias Phoenix.LiveView.Socket
 
@@ -101,7 +107,22 @@ defmodule Beamdash.Plugin.Page do
   """
   @callback connection_changed(event :: term(), Socket.t()) :: {:noreply, Socket.t()}
 
-  @optional_callbacks plugin_mount: 3, plugin_info: 2, connection_changed: 2
+  @doc """
+  Runs after `@timezone` changes. Rebuild what the page shows in the old zone,
+  such as the rows of a LiveView stream, and return the socket.
+  """
+  @callback timezone_changed(Socket.t()) :: Socket.t()
+
+  @optional_callbacks plugin_mount: 3, plugin_info: 2, connection_changed: 2, timezone_changed: 1
+
+  # Settings broadcasts on the "settings" topic that a page doesn't act on
+  @settings_messages [
+    :beamdash_syntax,
+    :beamdash_jev,
+    :beamdash_backend,
+    :beamdash_notebooks_dir,
+    :beamdash_kubeconfig_dir
+  ]
 
   @doc """
   Makes the calling module a plugin page. It is a LiveView, with `mount/3`
@@ -150,14 +171,30 @@ defmodule Beamdash.Plugin.Page do
         do: quote(do: plugin_info(msg, socket)),
         else: quote(do: {:noreply, socket})
 
+    zone_changed =
+      if Module.defines?(env.module, {:timezone_changed, 1}),
+        do: quote(do: timezone_changed(socket)),
+        else: quote(do: socket)
+
+    settings_messages = @settings_messages
+
     quote generated: true do
       @impl Phoenix.LiveView
       def mount(params, session, socket) do
         socket = Beamdash.Plugin.Page.__mount__(session, socket)
+        :ok = Beamdash.Plugin.Page.__follow_settings__(socket)
         unquote(mounted)
       end
 
       @impl Phoenix.LiveView
+      def handle_info({:beamdash_timezone, zone}, socket) do
+        socket = Phoenix.Component.assign(socket, :timezone, zone)
+        {:noreply, unquote(zone_changed)}
+      end
+
+      def handle_info({tag, _}, socket) when tag in unquote(settings_messages),
+        do: {:noreply, socket}
+
       def handle_info({:beamdash_target, event}, socket) do
         _ = event
         socket = Beamdash.Plugin.Page.__update_node__(socket)
@@ -174,15 +211,27 @@ defmodule Beamdash.Plugin.Page do
   @doc false
   def __mount__(session, socket) do
     target = session["target"] || Target
+
     if Phoenix.LiveView.connected?(socket), do: :ok = Target.subscribe(target)
 
     socket
     |> Phoenix.Component.assign(
       plugin: plugin(session["plugin_app"], session["plugin_module"]),
       syntax: session["syntax"] || :erlang,
+      timezone: Settings.timezone(),
       beamdash_target: target
     )
     |> __update_node__()
+  end
+
+  # Called by the generated mount/3, not by __mount__/2: a plugin compiled
+  # before these messages existed has no clauses for them, and would hand them
+  # to its plugin_info/2.
+  @doc false
+  def __follow_settings__(socket) do
+    if Phoenix.LiveView.connected?(socket),
+      do: Phoenix.PubSub.subscribe(Beamdash.PubSub, "settings"),
+      else: :ok
   end
 
   @doc false

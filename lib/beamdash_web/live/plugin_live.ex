@@ -128,6 +128,7 @@ defmodule BeamdashWeb.PluginLive do
         conn={assigns[:conn]}
         ask={assigns[:ask]}
         ask_on={BeamdashWeb.JevSection.ask_on?(assigns[:jev_enabled])}
+        timezone={@timezone}
       />
       <%= case @result do %>
         <% {:ok, _} -> %>

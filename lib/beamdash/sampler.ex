@@ -112,7 +112,7 @@ defmodule Beamdash.Sampler do
   defp default_source(target, logs) do
     %{
       status: fn -> Target.status(target) end,
-      processes: fn -> Target.processes(target) end,
+      processes: fn -> Target.sample_processes(target) end,
       details: fn pid, max -> Target.process_details(pid, max, target) end,
       memory: &read_memory/1,
       logs: fn -> Logs.entries(logs) end

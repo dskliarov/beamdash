@@ -28,6 +28,7 @@ defmodule BeamdashWeb.JevSection do
   attr :busy, :boolean, required: true
   attr :readiness, :any, required: true, doc: "{:ready, s} | {:collecting, s, needed}"
   attr :advice, :map, default: nil
+  attr :timezone, :string, required: true, doc: "the zone the advice time is shown in"
   attr :error, :string, default: nil
   attr :evidence, :map, default: nil
 
@@ -95,10 +96,10 @@ defmodule BeamdashWeb.JevSection do
           </tr>
         </table>
         <p class="muted small">
-          {@basis || "Based on #{@advice.samples} samples over #{@advice.window_s} s"}, at {Calendar.strftime(
+          {@basis || "Based on #{@advice.samples} samples over #{@advice.window_s} s"}, at {Beamdash.Clock.clock(
             @advice.at,
-            "%H:%M:%S"
-          )} UTC · {@advice.model} · a suggestion, not a diagnosis; nothing is changed.
+            @timezone
+          )} {Beamdash.Clock.label(@timezone)} · {@advice.model} · a suggestion, not a diagnosis; nothing is changed.
         </p>
       </div>
 
