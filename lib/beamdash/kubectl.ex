@@ -21,16 +21,16 @@ defmodule Beamdash.Kubectl do
     2. forwards epmd (`kubectl port-forward ... <local>:4369`) to discover
        the node's distribution port;
     3. forwards that distribution port the same way;
-    4. installs `:beamdash_epmd` (`src/beamdash_epmd.erl`) as this VM's EPMD
-       discovery module (see ERTS "Alternative Node Discovery") and points
-       it, through a `persistent_term`, at the local tunnel for this one
-       node name, so `Beamdash.Target`'s own `hidden_connect_node/1` reaches
-       it over the tunnel instead of trying the pod's real address.
+    4. routes the node to the local end of that tunnel with
+       `Beamdash.EpmdRoutes` (which installs `:beamdash_epmd` as this VM's
+       EPMD module, see ERTS "Alternative Node Discovery"), so
+       `Beamdash.Target`'s own `hidden_connect_node/1` reaches it over the
+       tunnel instead of trying the pod's real address.
 
   `close/1` tears the tunnel down: kills both `kubectl port-forward`
   processes (`Port.close/1` alone would leave them running, since kubectl
-  does not notice its stdin pipe closing) and clears the persistent_term
-  target, so `:beamdash_epmd` falls back to normal lookups.
+  does not notice its stdin pipe closing) and forgets the node's route, so
+  `:beamdash_epmd` falls back to normal lookups for it.
 
   `Beamdash.Target` owns the connect/disconnect lifecycle; this module only
   knows how to open and close one tunnel.
@@ -52,7 +52,7 @@ defmodule Beamdash.Kubectl do
 
   defmodule Tunnel do
     @moduledoc false
-    defstruct [:epmd_port, :dist_port, :epmd_key, :dist_local]
+    defstruct [:epmd_port, :dist_port, :node, :dist_local, :epmd_os_pid, :dist_os_pid]
   end
 
   @doc """
@@ -533,7 +533,7 @@ defmodule Beamdash.Kubectl do
     with {:ok, base} <- cluster_args(kubeconfig, exec),
          {:ok, {node, cookie}} <-
            known_or_discover(opts, base, namespace, pod, container, binary, discovery_exec),
-         [short_name, host] <- String.split(Atom.to_string(node), "@", parts: 2),
+         [short_name, _host] <- String.split(Atom.to_string(node), "@", parts: 2),
          {:ok, epmd_local} <- free_local_port(),
          :ok <-
            step(
@@ -552,21 +552,49 @@ defmodule Beamdash.Kubectl do
              open_forward
            ) do
         {:ok, {dist_local, dist_forward}} ->
-          install_epmd_module()
-          key = epmd_key(short_name, host)
-          :persistent_term.put(key, dist_local)
+          # refused, like a Docker one, while another live connection has this name
+          claim =
+            Beamdash.EpmdRoutes.claim(node, {127, 0, 0, 1}, dist_local, :kubectl, fn
+              _current, live?, :docker ->
+                if live? or node in Node.list(:connected),
+                  do: {:error, {:node_name_in_use, node}},
+                  else: :ok
 
-          {:ok,
-           %{
-             node: node,
-             cookie: cookie,
-             tunnel: %Tunnel{
-               epmd_port: epmd_forward,
-               dist_port: dist_forward,
-               epmd_key: key,
-               dist_local: dist_local
-             }
-           }}
+              current, live?, _kind ->
+                cond do
+                  # the node is up: this pod's own connection (or a same-named node)
+                  node in Node.list(:connected) and current != nil ->
+                    {:error, {:already_connected, node}}
+
+                  live? ->
+                    {:error, {:node_name_in_use, node}}
+
+                  true ->
+                    :ok
+                end
+            end)
+
+          case claim do
+            :ok ->
+              {:ok,
+               %{
+                 node: node,
+                 cookie: cookie,
+                 tunnel: %Tunnel{
+                   epmd_port: epmd_forward,
+                   dist_port: dist_forward,
+                   node: node,
+                   dist_local: dist_local,
+                   epmd_os_pid: port_os_pid(epmd_forward),
+                   dist_os_pid: port_os_pid(dist_forward)
+                 }
+               }}
+
+            {:error, _} = error ->
+              close_port_forward(dist_forward)
+              close_port_forward(epmd_forward)
+              error
+          end
 
         {:error, _} = error ->
           close_port_forward(epmd_forward)
@@ -590,7 +618,8 @@ defmodule Beamdash.Kubectl do
 
   defp open_dist_forward(base, namespace, pod, short_name, epmd_local, progress, open_forward) do
     with :ok <- step(progress, "Reading the node's distribution port from EPMD", nil),
-         {:ok, dist_port} <- discover_dist_port(epmd_local, short_name),
+         {:ok, dist_port} <-
+           Beamdash.EpmdRoutes.dist_port({127, 0, 0, 1}, epmd_local, short_name),
          {:ok, dist_local} <- free_local_port(),
          :ok <-
            step(
@@ -607,11 +636,14 @@ defmodule Beamdash.Kubectl do
   @spec close(%Tunnel{} | nil) :: :ok
   def close(nil), do: :ok
 
-  def close(%Tunnel{epmd_port: epmd_port, dist_port: dist_port, epmd_key: key, dist_local: local}) do
-    close_port_forward(epmd_port)
-    close_port_forward(dist_port)
-    # a newer tunnel to the same node may have taken the key: erase only our own entry
-    if key && :persistent_term.get(key, nil) == local, do: :persistent_term.erase(key)
+  def close(%Tunnel{} = tunnel) do
+    close_port_forward(tunnel.epmd_port, tunnel.epmd_os_pid)
+    close_port_forward(tunnel.dist_port, tunnel.dist_os_pid)
+    node = tunnel.node
+    local = tunnel.dist_local
+    # A newer tunnel to the same node may have replaced our route by now, so
+    # we only forget the route if it is still the one this tunnel made.
+    Beamdash.EpmdRoutes.delete(node, {{127, 0, 0, 1}, local})
     :ok
   catch
     _, _ -> :ok
@@ -680,43 +712,6 @@ defmodule Beamdash.Kubectl do
   defp unwrap_ok({:ok, term}), do: term
   defp unwrap_ok(term), do: term
 
-  ## epmd NAMES_REQ (minimal client: 2-byte length + opcode request, the
-  ## reply is a 4-byte epmd port then "name <name> at port <port>\n" lines)
-
-  defp discover_dist_port(local_epmd_port, short_name) do
-    with {:ok, sock} <-
-           :gen_tcp.connect(
-             ~c"127.0.0.1",
-             local_epmd_port,
-             [:binary, active: false, packet: 0],
-             5_000
-           ),
-         :ok <- :gen_tcp.send(sock, <<1::16, ?n>>),
-         {:ok, resp} <- :gen_tcp.recv(sock, 0, 5_000) do
-      :gen_tcp.close(sock)
-      parse_epmd_names(resp, short_name)
-    else
-      {:error, reason} -> {:error, {:epmd_discovery_failed, reason}}
-    end
-  end
-
-  defp parse_epmd_names(<<_epmd_port::32, rest::binary>>, short_name) do
-    ports =
-      rest
-      |> String.split("\n", trim: true)
-      |> Enum.flat_map(fn line ->
-        case Regex.run(~r/^name (\S+) at port (\d+)/, line) do
-          [_, ^short_name, port_str] -> [String.to_integer(port_str)]
-          _ -> []
-        end
-      end)
-
-    case ports do
-      [port | _] -> {:ok, port}
-      [] -> {:error, {:epmd_discovery_failed, {:not_found, short_name}}}
-    end
-  end
-
   ## kubectl port-forward (kept open until `close/1`)
 
   defp open_port_forward(base, namespace, pod, {local_port, remote_port}) do
@@ -758,16 +753,18 @@ defmodule Beamdash.Kubectl do
         if attempts > 0 do
           wait_until_forwarding(port, attempts - 1)
         else
-          Port.close(port)
+          close_port_forward(port)
           {:error, :timeout}
         end
     end
   end
 
-  defp close_port_forward(port) do
-    case Port.info(port, :os_pid) do
-      {:os_pid, os_pid} -> System.cmd("kill", [Integer.to_string(os_pid)], stderr_to_stdout: true)
+  # The OS pid is kept on the tunnel: once the Target that owns the port has
+  # stopped, the port is gone and its pid can no longer be read from it.
+  defp close_port_forward(port, os_pid \\ nil) do
+    case port_os_pid(port) || recorded_forward_pid(os_pid) do
       nil -> :ok
+      pid -> System.cmd("kill", [Integer.to_string(pid)], stderr_to_stdout: true)
     end
 
     Port.close(port)
@@ -775,19 +772,28 @@ defmodule Beamdash.Kubectl do
     :error, :badarg -> :ok
   end
 
-  ## EPMD module installation + target
-
-  defp install_epmd_module do
-    case Application.get_env(:kernel, :epmd_module) do
-      :beamdash_epmd -> :ok
-      _ -> Application.put_env(:kernel, :epmd_module, :beamdash_epmd)
+  defp port_os_pid(port) when is_port(port) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, os_pid} -> os_pid
+      nil -> nil
     end
   end
 
-  # One key per node, so pods connected at the same time do not overwrite
-  # each other's EPMD target (see beamdash_epmd.erl).
-  defp epmd_key(short_name, host),
-    do: {:beamdash_epmd, :target, String.to_charlist(short_name), String.to_charlist(host)}
+  defp port_os_pid(_not_a_port), do: nil
+
+  # The pid recorded for a forward whose port is gone. The process may have
+  # exited and its pid been reused, so it is signalled only while it still
+  # runs a kubectl port-forward.
+  defp recorded_forward_pid(nil), do: nil
+
+  defp recorded_forward_pid(os_pid) do
+    case System.cmd("ps", ["-p", Integer.to_string(os_pid), "-o", "command="],
+           stderr_to_stdout: true
+         ) do
+      {command, 0} -> if command =~ "port-forward", do: os_pid
+      _ -> nil
+    end
+  end
 
   ## Helpers
 

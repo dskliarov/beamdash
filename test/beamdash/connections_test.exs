@@ -318,6 +318,22 @@ defmodule Beamdash.ConnectionsTest do
                Connections.check_application({:kubectl, app}, "api-0")
     end
 
+    test "with same application only off, a different application may join" do
+      on_exit(fn -> Settings.put_same_application_only(true) end)
+      {_peer, node} = Fixture.start_peer()
+      name = Atom.to_string(node)
+      {:ok, _} = Target.connect(name, Fixture.cookie())
+      :ok = Connections.record_application(Target, {:direct, Connections.node_app(name)})
+
+      :ok = Settings.put_same_application_only(false)
+      assert :ok = Connections.check_application({:docker, "rtb-gateway"}, "rtb-gateway")
+
+      :ok = Settings.put_same_application_only(true)
+
+      assert {:error, {:different_application, _, "rtb-gateway", "rtb-gateway"}} =
+               Connections.check_application({:docker, "rtb-gateway"}, "rtb-gateway")
+    end
+
     test "disconnecting every connection clears the application" do
       {_peer, node} = Fixture.start_peer()
       name = Atom.to_string(node)

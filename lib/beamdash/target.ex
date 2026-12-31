@@ -19,6 +19,11 @@ defmodule Beamdash.Target do
   through the forwarded port. The tunnel is closed whenever the connection
   it was opened for ends, same as a direct connection's distribution link.
 
+  `connect_via_docker/2` reaches a node in a local Docker container: its
+  node name and cookie are read off the container, and the node is routed
+  to the container's IP (see `Beamdash.Docker`). There's no tunnel, only
+  that route, which is removed the same way a tunnel is closed.
+
   Subscribers receive `{:beamdash_target, {:connected, node}}` and
   `{:beamdash_target, {:disconnected, reason}}`. A kubectl connection runs
   in the background: its steps go to the `subscribe_connecting/0` topic as
@@ -43,7 +48,7 @@ defmodule Beamdash.Target do
   use GenServer
   require Logger
 
-  alias Beamdash.{AgentLoader, Kubectl, Settings}
+  alias Beamdash.{AgentLoader, Docker, Kubectl, Settings}
 
   @connect_timeout 15_000
   @kubectl_connect_timeout 60_000
@@ -116,6 +121,15 @@ defmodule Beamdash.Target do
     GenServer.call(server, {:connect_saved_kubectl, entry}, 2 * @kubectl_connect_timeout)
   end
 
+  @doc """
+  Connects to the node running in the local Docker `container` (a name from
+  `Beamdash.Docker.list_nodes/1`), with the node name and cookie read off the
+  container itself.
+  """
+  def connect_via_docker(container, server \\ __MODULE__) when is_binary(container) do
+    GenServer.call(server, {:connect_docker, container}, @kubectl_connect_timeout)
+  end
+
   @doc "The cookie the attached node was connected with, `nil` when not connected."
   def cookie(server \\ __MODULE__), do: GenServer.call(server, :cookie)
 
@@ -127,14 +141,17 @@ defmodule Beamdash.Target do
   kubectl, `node`'s pod (see `Beamdash.Kubectl.find_pod/4`) is connected to
   the same way as the current one: same cluster, container name and
   binary, since a pod's peers aren't reachable through its own tunnel.
+  Attached through Docker, the container running `node` is looked up
+  (`Beamdash.Docker.find_container/2`) and connected to the same way.
   """
   def switch(node, server \\ __MODULE__) when is_atom(node),
     do: GenServer.call(server, {:switch, node}, @kubectl_connect_timeout + Settings.rpc_timeout())
 
   @doc """
   How the attached node reaches `node`, for a connection of its own:
-  `{:direct, cookie}`, or `{:kubectl, kubeconfig, namespace, container, binary}`
-  (the pod of `node` is then found with `Beamdash.Kubectl.find_pod/3`).
+  `{:direct, cookie}`, `{:kubectl, kubeconfig, namespace, container, binary}`
+  (the pod of `node` is then found with `Beamdash.Kubectl.find_pod/3`), or
+  `:docker` (its container is found with `Beamdash.Docker.find_container/2`).
   """
   def route_to(node, server \\ __MODULE__) when is_atom(node),
     do: GenServer.call(server, {:route_to, node})
@@ -368,6 +385,18 @@ defmodule Beamdash.Target do
     start_connect({:kubectl, kubeconfig, namespace, pod, container, binary}, nil, from, state)
   end
 
+  def handle_call({:connect_docker, _container}, _from, %{pending: pending} = state)
+      when pending != nil,
+      do: {:reply, {:error, :already_connecting}, state}
+
+  def handle_call({:connect_docker, container}, from, state) do
+    start_connect({:docker, container}, nil, from, state)
+  end
+
+  def handle_call({:connect_saved_kubectl, _entry}, _from, %{pending: pending} = state)
+      when pending != nil,
+      do: {:reply, {:error, :already_connecting}, state}
+
   def handle_call({:connect_saved_kubectl, entry}, from, state) do
     params =
       {:kubectl, entry["kubeconfig"], entry["namespace"], entry["pod"], entry["container"],
@@ -407,6 +436,14 @@ defmodule Beamdash.Target do
     end
   end
 
+  # the container lookup runs in the connect task, not in this process
+  # the current connection stays up until the lookup and connect have succeeded
+  def handle_call({:switch, node}, from, %{params: {:docker, _container}, pending: nil} = state),
+    do: start_connect({:docker_node, node}, nil, from, state, keep_current: true)
+
+  def handle_call({:switch, _node}, _from, %{params: {:docker, _container}} = state),
+    do: {:reply, {:error, :already_connecting}, state}
+
   def handle_call({:switch, node}, from, %{params: {:direct, _, current_cookie}} = state) do
     handle_call({:connect, node, cookie_to(state, node, current_cookie)}, from, state)
   end
@@ -424,9 +461,14 @@ defmodule Beamdash.Target do
       ),
       do: {:reply, {:kubectl, kubeconfig, namespace, container, binary}, state}
 
+  def handle_call({:route_to, _node}, _from, %{params: {:docker, _container}} = state),
+    do: {:reply, :docker, state}
+
   def handle_call(:disconnect, _from, %{pending: %{} = pending} = state) do
+    # a switch keeps the old connection up while it connects, so drop that too
     publish_connecting(nil)
-    {:reply, :ok, %{state | pending: %{pending | cancelled: true}}}
+    state = %{state | pending: %{pending | cancelled: true}}
+    {:reply, :ok, state |> cancel_reconnect() |> drop_current(:user)}
   end
 
   def handle_call(:disconnect, _from, state) do
@@ -504,7 +546,7 @@ defmodule Beamdash.Target do
 
   def handle_info({:nodedown, node}, %{node: node} = state) do
     Logger.info("beamdash: lost connection to #{node}")
-    Kubectl.close(state.tunnel)
+    close_tunnel(state.tunnel)
     state = maybe_reconnect(state)
     notify(state, {:disconnected, :nodedown})
     {:noreply, %{state | node: nil, tunnel: nil, source: nil, params: nil, cookie: nil}}
@@ -529,12 +571,16 @@ defmodule Beamdash.Target do
 
     case {result, pending.cancelled} do
       {{:ok, connection}, true} ->
-        Kubectl.close(connection.tunnel)
+        close_tunnel(connection.tunnel)
         Node.disconnect(connection.node)
         GenServer.reply(pending.from, {:error, :cancelled})
         {:noreply, state}
 
       {{:ok, connection}, false} ->
+        # a switch kept the old connection up while it connected; drop it now
+        # (a no-op for a connect that started with nothing connected), and
+        # stop any reconnect a mid-switch nodedown scheduled for the old one
+        state = state |> cancel_reconnect() |> drop_current(:reconnect)
         GenServer.reply(pending.from, {:ok, connection.info})
         {:noreply, connected(state, connection)}
 
@@ -542,6 +588,13 @@ defmodule Beamdash.Target do
         GenServer.reply(pending.from, error)
         {:noreply, state}
     end
+  end
+
+  # A result whose connect is no longer pending (it was superseded, say)
+  # must not leave its node and tunnel up.
+  def handle_info({:connect_result, _stale, result}, state) do
+    undo_connection(result)
+    {:noreply, state}
   end
 
   def handle_info({:DOWN, _ref, :process, pid, reason}, %{pending: %{pid: pid} = pending} = state) do
@@ -563,7 +616,8 @@ defmodule Beamdash.Target do
   # same as the distribution link itself going down, instead of waiting for
   # net_kernel's own, much slower, tick timeout to notice.
   def handle_info({port, {:exit_status, _status}}, %{tunnel: tunnel} = state)
-      when tunnel != nil and (port == tunnel.epmd_port or port == tunnel.dist_port) do
+      when is_struct(tunnel, Kubectl.Tunnel) and
+             (port == tunnel.epmd_port or port == tunnel.dist_port) do
     Logger.warning("beamdash: lost the kubectl port-forward to #{inspect(state.node)}")
     {:noreply, state |> maybe_reconnect() |> drop_current(:tunnel_failed)}
   end
@@ -579,7 +633,10 @@ defmodule Beamdash.Target do
 
       {:ok, _} =
         Task.start(fn ->
-          send(owner, {:reconnect_result, ref, establish(r.params, owner, &no_progress/2, nil)})
+          deliver(
+            owner,
+            {:reconnect_result, ref, establish(r.params, owner, &no_progress/2, nil)}
+          )
         end)
 
       {:noreply, state}
@@ -598,7 +655,7 @@ defmodule Beamdash.Target do
       Logger.info("beamdash: reconnected to #{connection.node}")
       {:noreply, connected(%{state | reconnect: nil}, connection)}
     else
-      Kubectl.close(connection.tunnel)
+      close_tunnel(connection.tunnel)
       if connection.node != state.node, do: Node.disconnect(connection.node)
 
       {:noreply,
@@ -620,7 +677,7 @@ defmodule Beamdash.Target do
   # a try that finished after the user connected, disconnected or stopped
   # it: undo what it set up, unless it reached the node now attached
   def handle_info({:reconnect_result, _stale, {:ok, connection}}, state) do
-    Kubectl.close(connection.tunnel)
+    close_tunnel(connection.tunnel)
     if connection.node != state.node, do: Node.disconnect(connection.node)
     {:noreply, state}
   end
@@ -637,6 +694,7 @@ defmodule Beamdash.Target do
   ## Helpers
 
   defp tunnel_alive?(nil), do: true
+  defp tunnel_alive?(%Docker.Route{}), do: true
 
   defp tunnel_alive?(%Kubectl.Tunnel{epmd_port: epmd, dist_port: dist}) do
     Port.info(epmd) != nil and Port.info(dist) != nil
@@ -673,15 +731,8 @@ defmodule Beamdash.Target do
         known: known
       )
 
-    case refuse_connected(kubectl) do
+    case refuse_connected(kubectl) |> abandon_if_gone(owner) do
       {:ok, %{node: node, cookie: cookie, tunnel: tunnel}} ->
-        if owner != self() do
-          for port <- [tunnel.epmd_port, tunnel.dist_port] do
-            Port.connect(port, owner)
-            Process.unlink(port)
-          end
-        end
-
         progress.("Connecting to #{node}", nil)
 
         case attach_safely(node, cookie) do
@@ -705,6 +756,11 @@ defmodule Beamdash.Target do
                params: params
              }}
 
+          {:error, {:node_name_in_use, _node}} = error ->
+            # the same clash: a fresh read of the pod would not change it
+            Kubectl.close(tunnel)
+            error
+
           {:error, {:name_domain_conflict, _, _, _}} = error ->
             # reading the pod again would not help: the clash is with what
             # beamdash is connected to, not with the saved details
@@ -713,15 +769,18 @@ defmodule Beamdash.Target do
 
           {:error, _} when known != nil ->
             # the saved cookie or node name was refused: read them from the pod again
-            Kubectl.close(tunnel)
+            close_tunnel(tunnel)
             establish(params, owner, progress, nil) |> saved_pod_unavailable()
 
           {:error, _} = error ->
-            Kubectl.close(tunnel)
+            close_tunnel(tunnel)
             error
         end
 
       {:error, {:already_connected, _node}} = error ->
+        error
+
+      {:error, {:node_name_in_use, _node}} = error ->
         error
 
       {:error, reason} when known != nil ->
@@ -732,16 +791,52 @@ defmodule Beamdash.Target do
     end
   end
 
+  defp establish({:docker_node, node}, owner, progress, known) do
+    case Docker.find_container(node) do
+      {:ok, container} -> establish({:docker, container}, owner, progress, known)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp establish({:docker, container} = params, _owner, progress, _known) do
+    case refuse_connected(Docker.connect(container, progress: progress)) do
+      {:ok, %{node: node, cookie: cookie, route: route}} ->
+        progress.("Connecting to #{node}", nil)
+
+        case attach_safely(node, cookie) do
+          {:ok, info} ->
+            {:ok,
+             %{
+               node: node,
+               info: info,
+               tunnel: route,
+               cookie: cookie,
+               source: {:docker, %{container: container}},
+               params: params
+             }}
+
+          {:error, _} = error ->
+            Docker.close(route)
+            error
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
   defp saved_pod_unavailable({:error, reason}), do: {:error, {:saved_pod_unavailable, reason}}
   defp saved_pod_unavailable(ok), do: ok
 
-  # a second tunnel to a node already connected here would share its link, so refuse it
-  defp refuse_connected({:ok, %{node: node, tunnel: tunnel}} = found) do
+  # a second tunnel to a node already connected here would share its link, so
+  # refuse it. A Docker connect is refused before it writes its route (see
+  # Beamdash.Docker.connect/2), so an existing connection's route is kept.
+  defp refuse_connected({:ok, %{node: node} = found} = result) do
     if node in Node.list(:connected) do
-      Kubectl.close(tunnel)
+      close_tunnel(found[:tunnel])
       {:error, {:already_connected, node}}
     else
-      found
+      result
     end
   end
 
@@ -754,15 +849,16 @@ defmodule Beamdash.Target do
     kind, reason -> {:error, {kind, reason}}
   end
 
-  defp start_connect(params, known, from, state) do
-    state = state |> cancel_reconnect() |> drop_current(:reconnect)
+  defp start_connect(params, known, from, state, opts \\ []) do
+    state = state |> cancel_reconnect()
+    state = if opts[:keep_current], do: state, else: drop_current(state, :reconnect)
     owner = self()
     ref = make_ref()
     progress = fn label, command -> send(owner, {:connect_progress, ref, label, command}) end
 
     {:ok, pid} =
       Task.start(fn ->
-        send(owner, {:connect_result, ref, establish(params, owner, progress, known)})
+        deliver(owner, {:connect_result, ref, establish(params, owner, progress, known)})
       end)
 
     pending = %{ref: ref, from: from, pid: pid, monitor: Process.monitor(pid), cancelled: false}
@@ -770,6 +866,66 @@ defmodule Beamdash.Target do
   end
 
   defp no_progress(_label, _command), do: :ok
+
+  # Hands a connect's result to its Target. The Target can have been stopped
+  # while the connect ran (pruned or discarded), and then nothing takes the
+  # result: the node and its route are undone here, so they don't stay up.
+  defp deliver(owner, message) do
+    if Process.alive?(owner),
+      do: send(owner, message),
+      else: undo_connection(elem(message, 2))
+  end
+
+  # A direct connection is left connected: nothing here can tell whether
+  # another Target has the node now. A Docker or kubectl node is only ever held by the
+  # connection that made its route, so it is safe to drop.
+  defp undo_connection({:ok, %{node: node, tunnel: tunnel}}) when tunnel != nil do
+    Node.disconnect(node)
+    close_tunnel(tunnel)
+  end
+
+  defp undo_connection(_), do: :ok
+
+  # The Target can be stopped while its tunnel was being opened. Then nothing
+  # takes the tunnel over, so it is closed here instead of handed over.
+  # The ports are handed over to the Target here, so that they outlive the
+  # connect task. If the Target is gone, or a forward already died, nothing
+  # can take the tunnel over, so it is closed instead.
+  defp abandon_if_gone({:ok, %{tunnel: tunnel}} = result, owner) do
+    cond do
+      owner == self() ->
+        result
+
+      not Process.alive?(owner) ->
+        close_tunnel(tunnel)
+        {:error, :cancelled}
+
+      hand_over(tunnel, owner) == :ok ->
+        result
+
+      true ->
+        close_tunnel(tunnel)
+        {:error, :tunnel_failed}
+    end
+  end
+
+  defp abandon_if_gone(error, _owner), do: error
+
+  defp hand_over(tunnel, owner) do
+    for port <- [tunnel.epmd_port, tunnel.dist_port] do
+      Port.connect(port, owner)
+      Process.unlink(port)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :error
+  end
+
+  # What a connection opened to reach its node: a kubectl tunnel, a Docker
+  # route, or nil for a direct one.
+  defp close_tunnel(%Docker.Route{} = route), do: Docker.close(route)
+  defp close_tunnel(tunnel), do: Kubectl.close(tunnel)
 
   defp attach(node, cookie) do
     with :ok <- ensure_distributed(node),
@@ -826,7 +982,7 @@ defmodule Beamdash.Target do
     if reason != :sleep, do: clean_node(node)
     Node.monitor(node, false)
     Node.disconnect(node)
-    Kubectl.close(state.tunnel)
+    close_tunnel(state.tunnel)
     notify(state, {:disconnected, reason})
     %{state | node: nil, tunnel: nil, source: nil, params: nil, cookie: nil}
   end

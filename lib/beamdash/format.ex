@@ -278,5 +278,45 @@ defmodule Beamdash.Format do
   # A connect that ran past its time limit and was killed (see @connect_timeout)
   def error(:connect_timeout), do: "The connect did not finish in time. Try again."
 
+  def error({:docker_failed, {status, output}}) when is_integer(status) and is_binary(output),
+    do: "docker failed (exit #{status}): #{output}"
+
+  def error({:docker_failed, reason}), do: "docker failed: #{inspect(reason)}"
+
+  def error({:docker_unreachable, container, address, reason}),
+    do:
+      "Could not reach #{container} at #{address} (#{reason}). On Linux the host can reach " <>
+        "every container's IP; Docker Desktop on macOS keeps them inside its VM, so this " <>
+        "connection does not work there."
+
+  def error({:node_name_in_use, node}),
+    do:
+      "#{node} is already connected from something else with the same node name (another " <>
+        "container, pod or direct connection). Disconnect that one first."
+
+  def error(:tunnel_failed),
+    do: "The kubectl port-forward to the pod stopped before the connection was made. Try again."
+
+  def error({:bad_container_address, ip}),
+    do: "The container's address #{ip} is not an IP address."
+
+  def error({:already_connecting, node}),
+    do: "#{node} is already being connected from another attempt."
+
+  def error({:container_not_found, node}),
+    do: "No running Docker container has the node #{node} in it."
+
+  def error({:no_beam, container}),
+    do: "No Erlang or Elixir node is running in the container #{container}."
+
+  def error(:beam_not_distributed),
+    do:
+      "The node in this container was started without -name or -sname, so it can't be connected to."
+
+  def error({:no_container_address, name}),
+    do: "The container #{name} has no IP address on any network."
+
+  def error(:cancelled), do: "The connection was cancelled by a disconnect."
+
   def error(other), do: inspect(other)
 end
